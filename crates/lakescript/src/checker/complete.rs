@@ -233,6 +233,10 @@ impl Checker<'_> {
         }
         // What every value has
         builtin(&mut items, &mut seen, "any", Vec::new());
+        // The ones that take a type, which the prelude can't write *(see ideas/stdlib/types/any.md)*
+        for (name, detail) in [("as", "T as(type T)"), ("is", "bool is(type T)"), ("into", "T into(type T)  // T implements IFrom")] {
+            push(&mut items, &mut seen, name.to_string(), ItemKind::Method, detail.to_string());
+        }
         Some(items)
     }
 

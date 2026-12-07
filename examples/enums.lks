@@ -43,6 +43,12 @@ try {
     outln($e.message());
 }
 
+// Values are in order: `ordinal()` is the position, `fromOrdinal()` goes back,
+// `<` and `.sort()` follow it, and `+` and `-` move by positions, going round
+outln([Level::WARNING.ordinal(), Level::fromOrdinal(0), Level::INFO < Level::ERROR]);
+outln([Level::ERROR, Level::DEBUG, Level::WARNING].sort());
+outln([Level::INFO + 1, Level::ERROR + 1, Level::DEBUG - 1]);
+
 for ($planet in Planet::values()) {
     outln(f"{$planet.name()}: a year is {$planet.yearInDays()} days, mass {$planet.mass}");
 }

@@ -1,0 +1,125 @@
+
+// ---- Durations and timing code, also without dates *(the end of `time.lks` and `time_basic.lks`)* ----
+
+/// Runs the function and gives how long it took *(i.e.
+/// `outln(time::measure(() { build(); }))` prints `1.25s`)*, on a clock that
+/// only moves forward, so changing the system clock doesn't change it.
+/// What the function returns is left out.
+pub Duration measure(() -> any $fn) {
+    const $start = native::clock();
+    $fn();
+    return Duration(native::clock() - $start);
+}
+
+/// A stopwatch that starts now, for code that isn't easy to wrap in a
+/// function *(i.e. `const $t = time::stopwatch(); work(); outln(f"took {$t.elapsed()}");`)*.
+pub Stopwatch stopwatch() = Stopwatch(native::clock());
+
+/// From `time::stopwatch()`: how long since it started, on a clock that only moves forward.
+pub class Stopwatch {
+    const number @start;
+
+    /// The time since it started.
+    pub Duration elapsed() = Duration(native::clock() - @start);
+}
+
+/// An exact length of time, like Java's `Duration`: milliseconds, which can
+/// have a fraction. From `Duration::of(minutes: 5)`, `'1h30m'.into(time::Duration)`,
+/// `time::measure()`, or the difference of two dates. A day is always 24 hours.
+/// It prints like `from()` reads it *(i.e. `1h30m`, `1.25s`, `250ms`)*.
+pub class Duration {
+    const number @ms;
+
+    /// The sum of those parts, given by name *(i.e. `time::Duration::of(hours: 1, minutes: 30)`)*.
+    pub static Duration of(number $days = 0, number $hours = 0, number $minutes = 0, number $seconds = 0, number $millis = 0) =
+        Duration((($days * 24 + $hours) * 60 + $minutes) * 60000 + $seconds * 1000 + $millis);
+
+    /// The whole length in milliseconds.
+    pub number millis() = @ms;
+    /// The whole length in seconds, with a fraction.
+    pub number seconds() = @ms / 1000;
+    /// The whole length in minutes, with a fraction.
+    pub number minutes() = @ms / 60000;
+    /// The whole length in hours, with a fraction *(i.e. 90 minutes is `1.5`)*.
+    pub number hours() = @ms / 3600000;
+    /// The whole length in days of 24 hours, with a fraction.
+    pub number days() = @ms / 86400000;
+
+    implement IFrom<string> {
+        /// Numbers with a unit, `d`, `h`, `m`, `s` or `ms`, one after the other
+        /// *(i.e. `'1h30m'`, `'90s'`, `'1.5h'`, `'250ms'`, `'-5m'`)*.
+        ///
+        /// throws ValueError: for any other text
+        static Self from(string $text) {
+            const $trimmed = $text.trim();
+            const $negative = $trimmed.startsWith('-');
+            const $body = $negative ? $trimmed[1..] : $trimmed;
+            if (!($body -match %r"^([0-9]+(\.[0-9]+)?(ms|d|h|m|s))+$")) {
+                throw ValueError(f"`{$text}` isn't a length of time, like `90s`, `5m`, `1h30m` or `250ms`");
+            }
+            const $units = {'d' => 86400000, 'h' => 3600000, 'm' => 60000, 's' => 1000, 'ms' => 1};
+            let $total = 0;
+            for ($part in $body.matchAll(%r"([0-9]+(?:\.[0-9]+)?)(ms|d|h|m|s)")) {
+                $total += $part[1]!.toNumber() * $units[$part[2]!]!;
+            }
+            return Duration($negative ? -$total : $total);
+        }
+    }
+
+    implement IPrintable {
+        /// Days, hours and minutes, then seconds with up to 3 decimals, and
+        /// milliseconds when it's less than a second *(i.e. `1d12h`, `1m5.5s`, `250ms`)*.
+        string toString() {
+            if (@ms == 0) {
+                return '0s';
+            }
+            const $sign = @ms < 0 ? '-' : '';
+            let $left = @ms.abs();
+            if ($left < 1000) {
+                return f"{$sign}{$left.round(3)}ms";
+            }
+            let $text = '';
+            for ($unit in [['d', 86400000], ['h', 3600000], ['m', 60000]]) {
+                const $size = $unit[1].as(number);
+                const $n = ($left / $size).floor();
+                if ($n > 0) {
+                    $text += f"{$n}{$unit[0]}";
+                    $left -= $n * $size;
+                }
+            }
+            const $seconds = ($left / 1000).round(3);
+            if ($seconds > 0) {
+                $text += f"{$seconds}s";
+            }
+            return $sign + $text;
+        }
+    }
+
+    implement IEquals {
+        bool equals?(Duration $other) = @ms == $other.millis();
+    }
+
+    implement IOrdered {
+        number compare(Duration $other) = @ms - $other.millis();
+    }
+
+    implement IAdd<Duration, Duration> {
+        Duration add(Duration $other) = Duration(@ms + $other.millis());
+    }
+
+    implement ISub<Duration, Duration> {
+        Duration sub(Duration $other) = Duration(@ms - $other.millis());
+    }
+
+    implement IMul<number, Duration> {
+        Duration mul(number $times) = Duration(@ms * $times);
+    }
+
+    implement IDiv<number, Duration> {
+        Duration div(number $by) = Duration(@ms / $by);
+    }
+
+    implement INeg<Duration> {
+        Duration neg() = Duration(-@ms);
+    }
+}

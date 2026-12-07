@@ -103,7 +103,20 @@ fn strings() {
     assert_eq!(eval("'hello'[0]"), "h");
     assert_eq!(eval("'hello'[-3..]"), "llo");
     assert_eq!(eval("'hello'[1..=2]"), "el");
+    assert_eq!(eval("'hello'[..2]"), "he");
     assert!(error("outln('Age: ' + 5);").contains("f-string"));
+}
+
+/// A slice with no start starts at the first element, like one with no end
+/// ends at the last.
+#[test]
+fn slices_from_the_start() {
+    let nums = "const $nums = [1, 2, 3, 4, 5];\nconst $n = 2;\n";
+    assert_eq!(
+        run(&format!("{nums}outln($nums[..3]);\noutln($nums[..=1]);\noutln($nums[..-1]);\noutln($nums[..]);\noutln($nums[..$n + 1]);\noutln($nums?[..2]);\noutln('hello'.toBytes()[..2].text());")),
+        "[1, 2, 3]\n[1, 2]\n[1, 2, 3, 4]\n[1, 2, 3, 4, 5]\n[1, 2, 3]\n[1, 2]\nhe\n"
+    );
+    assert!(error("outln([1][..=]);").contains("`..=` needs an end"));
 }
 
 #[test]

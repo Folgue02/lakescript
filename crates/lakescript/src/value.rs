@@ -512,6 +512,51 @@ thread_local! {
     static PRINTING: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
     /// The pairs of lists or maps being compared by `.equals()`.
     static COMPARING: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+    /// What `IPrintable`'s `toString()` gave for the objects about to be
+    /// written, by their place in memory *(see `Interpreter::printable`)*.
+    static PRINTED: RefCell<std::collections::HashMap<usize, Rc<str>>> = RefCell::new(std::collections::HashMap::new());
+    /// Whether a class that implements `IPrintable` was made, so there's
+    /// nothing to look for until then.
+    static ANY_PRINTABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The texts of `IPrintable` objects noted for one write, taken back when
+/// it's done.
+#[derive(Default)]
+pub(crate) struct Printed(Vec<usize>);
+
+impl Printed {
+    /// Whether the text of the object is already noted, by this write or one around it.
+    pub(crate) fn has(object: usize) -> bool {
+        PRINTED.with(|p| p.borrow().contains_key(&object))
+    }
+
+    pub(crate) fn note(&mut self, object: usize, text: Rc<str>) {
+        PRINTED.with(|p| p.borrow_mut().insert(object, text));
+        self.0.push(object);
+    }
+
+    /// Notes that a class that implements `IPrintable` exists.
+    pub(crate) fn exists() {
+        ANY_PRINTABLE.with(|a| a.set(true));
+    }
+
+    pub(crate) fn any() -> bool {
+        ANY_PRINTABLE.with(|a| a.get())
+    }
+}
+
+impl Drop for Printed {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            PRINTED.with(|p| {
+                let mut p = p.borrow_mut();
+                for object in &self.0 {
+                    p.remove(object);
+                }
+            });
+        }
+    }
 }
 
 /// A value being walked, noted while it is, so a value that contains itself
@@ -647,6 +692,8 @@ impl fmt::Display for Value {
             Value::Regex(r) => write!(f, "%r\"{}\"{}", r.pattern.replace('"', "\\\""), r.flags),
             Value::Class(c) => write!(f, "<{} {}>", if c.interface { "interface" } else { "class" }, c.name),
             Value::Handle(_) => write!(f, "<native>"),
+            // The text its `IPrintable` gave
+            Value::Object(o) if Printed::any() && let Some(text) = PRINTED.with(|p| p.borrow().get(&(Rc::as_ptr(o) as usize)).cloned()) => write!(f, "{text}"),
             Value::Object(o) if o.enum_name.is_some() => write!(f, "{}::{}", o.class.name, o.enum_name.as_ref().unwrap()),
             Value::Object(o) => {
                 let Some(_printing) = Visiting::enter(&PRINTING, (Rc::as_ptr(o) as usize, 0)) else { return write!(f, "{}(...)", o.class.name) };

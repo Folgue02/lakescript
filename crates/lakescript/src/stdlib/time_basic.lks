@@ -1,6 +1,6 @@
 //! `std/time` without dates: a program that embeds Lakescript left them out
 //! *(the `dates` feature of the crate)*, so there's only the current time
-//! *(see ideas/stdlib/time.md)*.
+//! and durations *(see ideas/stdlib/time.md)*.
 
 use std/time/native;
 

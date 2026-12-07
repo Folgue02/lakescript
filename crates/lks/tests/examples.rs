@@ -87,19 +87,23 @@ fn language_examples() {
         ("examples/enums.lks", "['. DEBUG', 'i INFO', '! WARNING', 'x ERROR']"),
         ("examples/enums.lks", "EARTH: a year is 365 days, mass 1"),
         ("examples/enums.lks", "['quiet', 'loud', 'not set']"),
+        ("examples/enums.lks", "[2, Level::DEBUG, true]\n[Level::DEBUG, Level::WARNING, Level::ERROR]\n[Level::WARNING, Level::DEBUG, Level::ERROR]\n"),
         ("examples/generics.lks", "FIX THE BUG"),
         ("examples/generics.lks", "8081 PORT"),
         ("examples/generics.lks", "Vector(x: 3, y: 6)"),
         ("examples/shop/main.lks", "book for Ana (paid)"),
         ("examples/shop/main.lks", "Ana spent 19.99"),
         ("examples/operators.lks", "16.49 EUR"),
-        ("examples/operators.lks", "['1 EUR', '3 EUR', '5 EUR']"),
+        ("examples/operators.lks", "[1 EUR, 3 EUR, 5 EUR]"),
+        ("examples/operators.lks", "three: 37.5 EUR"),
         ("examples/operators.lks", "[true, true]"),
         ("examples/interfaces.lks", "a square with sides of 3"),
         ("examples/interfaces.lks", "['untitled', true]"),
+        ("examples/conversions.lks", "[255, 136, 0]\n#808080\n#336699\n#ffffff\n['#000000', null]\nnot a color: 'orange'\ntrue\n"),
         ("examples/control_flow.lks", "['child', 'teenager', 'adult']"),
         ("examples/control_flow.lks", "1. Ana, 30\n2. Bo, 25\nLima is at -12, -77\nOslo is at 60, 11\n"),
         ("examples/strings.lks", "['userAccountName', 'user_account_name', 'user-account-name', 'User Account Name']"),
+        ("examples/collections.lks", "['notes.txt', 'app.log']\n['todo.txt', 'error.log']\n['app.log', 'photo.jpg', 'todo.txt']\n"),
         ("examples/collections.lks", "{ 'a' => 3, 'b' => 1, 'c' => 1 }"),
         ("examples/collections.lks", "[[1, 'fig'], [2, 'pear'], [2, 'apple']]\n4\n"),
         ("examples/patterns.lks", "Year 2026, month 11, day 19"),
@@ -136,7 +140,7 @@ fn system_examples() {
     assert!(csv.contains("{ 'Lisbon' => 2, 'Boston' => 1 }"), "{csv}");
     assert!(csv.contains("name,age\n\"Smith, John\",17\nAna,34\nBo,51\n"), "{csv}");
     assert!(csv.contains("name;score\nAna;9.5\n"), "{csv}");
-    assert_eq!(run_ok(&["examples/time.lks"]), "4999950000\ntimed it\n");
+    assert_eq!(run_ok(&["examples/time.lks"]), "4999950000\ntimed it\n999 squares\nand timed them\n[1h30m, 3h, 2h15m, 90]\n");
     let modules = run_ok(&["examples/modules/main.lks"]);
     assert!(modules.contains("The Module System"));
     assert!(modules.contains("8 4"));
@@ -199,7 +203,8 @@ fn dates() {
     assert_eq!(
         out,
         "Thursday 24 December 2026, 18:30\nDay 4 of the week, at 18:30\n  America/Lima: Thu 12:30 (-05:00)\n  Asia/Tokyo: Fri 02:30 (+09:00)\n  UTC: Thu 17:30 (Z)\n\
-         2026-12-20T23:59:00Z\n2026-12-24T18:30:00+01:00\nThe deadline comes first\n['2026-01-01', '2026-12-20', '2026-12-24']\n90 hours from the deadline to the meeting\n\
+         2026-12-20T23:59:00Z\n2026-12-24T18:30:00+01:00\nThe deadline comes first\n['2026-01-01', '2026-12-20', '2026-12-24']\n3d17h31m from the deadline to the meeting, 90 hours\n\
+         2027-03-03T18:30:00+01:00\n2026-02-28\n20:30\n\
          Not a date: '2026-02-30' isn't a date in ISO 8601, like 2026-11-22 or 2026-11-22T10:00:00Z: parsed date is not valid: parameter 'day' for `2026-02` is invalid, must be in range `1..=28`\n"
     );
 }
@@ -288,6 +293,23 @@ fn todo() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("`--priority` must be one of low, normal, high, not `soon`"), "{stderr}");
     assert!(stderr.contains("Usage: todo.lks add [options] <task>"), "{stderr}");
+}
+
+#[test]
+fn timer() {
+    assert_eq!(run_ok(&["examples/timer.lks", "1h1m5s", "-e", "20m", "--message", "Done"]), "1h1m5s left\n41m5s left\n21m5s left\n1m5s left\nDone\n");
+    let help = run_ok(&["examples/timer.lks", "--help"]);
+    assert!(help.contains("-e, --every <duration>  How often to say what's left (default: 10s)"), "{help}");
+    // What `from` throws, and every message of `validate()` at once
+    for (args, error) in [
+        (&["examples/timer.lks", "5x"][..], "`<length>`: `5x` isn't a length of time, like `90s`, `5m` or `1h30m`"),
+        (&["examples/timer.lks", "25h", "--every", "26h"][..], "`--every 26h` is longer than the timer, 25h\na timer lasts a day at most\n"),
+    ] {
+        let output = lks(args, None);
+        assert_eq!(output.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(error) && stderr.contains("Usage: timer.lks [options] <length>"), "{stderr}");
+    }
 }
 
 #[test]

@@ -195,7 +195,12 @@ $fruits[0..2]     // ['Oranges', 'Apples']
 $fruits[1..=2]    // ['Apples', 'Tomatoes']
 $fruits[-2..=-1]  // ['Apples', 'Tomatoes'], the last two
 $fruits[0..-1]    // ['Oranges', 'Apples'], all but the last one
+$fruits[1..]      // ['Apples', 'Tomatoes'], from position 1 to the end
+$fruits[..2]      // ['Oranges', 'Apples'], the same as `[0..2]`
+$fruits[..]       // a copy of the whole list
 ```
+
+- In an index, either end can be left out: no start is the first element, and no end is past the last one. `..=` needs its end *(i.e. `$fruits[..=1]`)*. Strings and bytes slice the same way. A range with no start is only written in an index: anywhere else, `..3` isn't a value.
 
 When a range is used as an index, its ends are positions: negative ends are turned into positions first, and the slice never counts down. In `$fruits[0..-1]`, `-1` is position 2, so it's the same as `$fruits[0..2]`. If the start ends up after the end, the slice is empty. Ranges used as values still count down *(see [Ranges](#ranges))*.
 

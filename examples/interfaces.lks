@@ -59,15 +59,18 @@ outln($square.volume(10));
 
 outln([Circle(1).sameSize?(Circle(1)), Circle(1).differentSize?(Circle(2))]);
 
-// An interface whose methods all have a default, or that has none, can be
-// named in the signature with `implements`, when nothing in it is replaced
+// An interface whose methods all have a default, or that has none, is
+// implemented with `implement IA;`, when nothing in it is replaced
 interface ITagged {
     string tag() = 'untitled';
 }
 interface IArchived {}
 
-class Note implements ITagged, IArchived {
+class Note {
     pub string @text;
+
+    implement ITagged;
+    implement IArchived;
 }
 
 const $note = Note('buy milk');

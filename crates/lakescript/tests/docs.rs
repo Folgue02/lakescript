@@ -110,12 +110,12 @@ fn a_comment_for_a_parameter_that_isnt_there_is_a_warning() {
     engine.run("/// $nope: gone\nvoid f() {}\nf();").unwrap();
 }
 
-/// Interfaces named with `implements` are implemented like those with a block.
+/// Interfaces implemented with `implement IA;` are listed like those with a block.
 #[test]
-fn interfaces_named_in_the_signature() {
+fn interfaces_implemented_without_a_block() {
     let module = module_doc(
         "pub interface ITagged {\n    string tag() = 'untitled';\n}\npub interface IShape {\n    number area();\n}\n\
-         pub class Note implements ITagged {\n    pub string @text;\n    implement IShape {\n        number area() = 1;\n    }\n}\n",
+         pub class Note {\n    pub string @text;\n    implement ITagged;\n    implement IShape {\n        number area() = 1;\n    }\n}\n",
     )
     .unwrap();
     let note = module.items.iter().find(|i| i.name == "Note").unwrap();

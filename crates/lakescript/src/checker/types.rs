@@ -201,6 +201,8 @@ pub struct ClassBody {
     /// of `IMul<number>` and of `IMul<Vector>`)*: every version. The one in
     /// `methods` is the first.
     pub overloads: HashMap<String, Vec<MemberSig>>,
+    /// The same for static methods *(i.e. `from` of `IFrom<string>` and of `IFrom<number>`)*.
+    pub static_overloads: HashMap<String, Vec<MemberSig>>,
     pub fields: Vec<FieldSig>,
     pub methods: HashMap<String, MemberSig>,
     pub statics: HashMap<String, FieldSig>,

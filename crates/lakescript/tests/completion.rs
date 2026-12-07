@@ -25,6 +25,10 @@ fn members_after_a_dot() {
     assert_eq!(push.detail, "list<number> push(...number $values)");
     // And what every value has
     assert!(labels(&members).contains(&"toString"));
+    // Also the ones that take a type
+    for typed in ["as", "is", "into"] {
+        assert!(labels(&members).contains(&typed), "{typed}");
+    }
     // Also with the start of the name written
     let found = complete("let $name = 'ana';\noutln($name.up|);\n");
     assert!(labels(&found.members.unwrap()).contains(&"upper"));
@@ -99,4 +103,12 @@ fn the_subcommands_of_a_command() {
     // An optional subcommand too
     let found = complete("command Git {\n    optional subcommand Commit {}\n}\nGit::|\n");
     assert!(labels(&found.paths["Git"]).contains(&"Commit"));
+}
+
+/// In the `{...}` of an f-string, a name being written after `.` is read
+/// like anywhere else.
+#[test]
+fn members_inside_an_f_string() {
+    let found = complete("const $name = 'a';\noutln(f\"hi {$name.|}\");\n");
+    assert!(labels(&found.members.unwrap()).contains(&"upper"));
 }

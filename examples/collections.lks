@@ -9,6 +9,11 @@ outln($files.map(($f) -> $f.afterLast('.')).unique());
 outln($files.find(($f) -> $f.startsWith('e')));
 outln($files.any(($f) -> $f.endsWith('.jpg')));
 
+// Slices: either end can be left out
+outln($files[..2]);
+outln($files[3..]);
+outln($files[1..-1]);
+
 // Grouping
 outln($files.groupBy(($f) -> $f.afterLast('.')));
 outln($files.countBy(($f) -> $f.afterLast('.')));

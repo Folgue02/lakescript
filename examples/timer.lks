@@ -1,0 +1,68 @@
+#!/usr/bin/lks
+// A command whose fields are classes: a class that implements `IFrom<string>`
+// is read from the text by its `from`, and what `from` throws is the error
+// the user sees. `implement IValidated` gives a command `validate()`, which
+// checks the fields against each other once they're read; every message it
+// returns is shown at once, with the usage.
+//
+//   lks examples/timer.lks 1m30s --every 30s
+//   lks examples/timer.lks 10s --every 1m
+//   lks examples/timer.lks 5x
+//   lks examples/timer.lks --help
+
+/// A length of time, like `90s`, `5m` or `1h30m`
+class Duration {
+    pub number @seconds;
+
+    implement IFrom<string> {
+        static Self from(string $text) {
+            const $units = {'h' => 3600, 'm' => 60, 's' => 1};
+            if (!($text -match %r"^([0-9]+[hms])+$")) {
+                throw ValueError(f"`{$text}` isn't a length of time, like `90s`, `5m` or `1h30m`");
+            }
+            const $parts = $text.matchAll(%r"([0-9]+)([hms])");
+            return Duration($parts.map($p -> $p[1]!.toNumber() * $units[$p[2]!]!).sum());
+        }
+    }
+
+    /// Written back the way it's read *(i.e. `1h30m`)*
+    pub string show() {
+        const $h = (@seconds / 3600).floor();
+        const $m = (@seconds % 3600 / 60).floor();
+        const $s = @seconds % 60;
+        const $text = [[$h, 'h'], [$m, 'm'], [$s, 's']].filter($p -> $p[0] != 0).map($p -> f"{$p[0]}{$p[1]}").join('');
+        return $text.empty?() ? '0s' : $text;
+    }
+}
+
+/// Counts down, saying how much is left every so often
+command Timer {
+    /// How long it lasts
+    Duration @length;
+    /// How often to say what's left
+    flag(e) Duration @every = '10s'.into(Duration);
+    /// What to say at the end
+    flag string @message = 'Time is up';
+
+    implement IValidated {
+        list<string> validate() {
+            let list<string> $errors = [];
+            if (@every.seconds > @length.seconds) {
+                $errors.push(f"`--every {@every.show()}` is longer than the timer, {@length.show()}");
+            }
+            if (@length.seconds > 24 * 3600) {
+                $errors.push('a timer lasts a day at most');
+            }
+            return $errors;
+        }
+    }
+}
+
+const $timer = Timer::parse();
+// It only shows the steps, without waiting
+let $left = $timer.length.seconds;
+while ($left > 0) {
+    outln(f"{Duration($left).show()} left");
+    $left -= $timer.every.seconds;
+}
+outln($timer.message);

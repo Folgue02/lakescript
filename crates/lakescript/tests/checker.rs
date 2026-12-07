@@ -491,7 +491,7 @@ pub const number $shared = 3;
             "4: `$unused` is never used. If that's on purpose, call it `$_unused`",
             "8: the parameter `$extra` is never used. If that's on purpose, call it `$_extra`",
             "10: `$i` is never used. If that's on purpose, call it `$_i`",
-            "16: this code never runs: the code before it always leaves (`return`, `throw`, `break`, `continue`, `yield` or `exit()`)",
+            "16: this code never runs: the code before it always leaves (`return`, `throw`, `break`, `continue`, `yield`, `unimplemented` or `exit()`)",
             "26: `$first` is never used. If that's on purpose, call it `$_first`",
         ]
     );
@@ -503,6 +503,13 @@ pub const number $shared = 3;
     assert_eq!(engine.warnings().len(), 1);
     // A function declared after a `return` isn't code that never runs
     assert!(warnings("void f() {\n    return;\n    void g() {}\n}\nf();").iter().all(|w| !w.contains("never runs")), "{:?}", warnings("void f() {\n    return;\n    void g() {}\n}\nf();"));
+    // A method with an error keeps the warnings of the others, and the ones after it are checked
+    let script = "class A {\n    pub number @n;\n    number one() = 'b';\n    void two() {\n        let $unused = 1;\n    }\n    number three() = 'c';\n}\noutln(A(1).n);";
+    let mut engine = Engine::with_output(CapturedOutput::new());
+    assert!(engine.check_source(script).is_err());
+    let errors: Vec<_> = engine.errors().iter().map(|e| e.span.line).collect();
+    assert_eq!(errors, [3, 7]);
+    assert_eq!(warnings(script), ["5: `$unused` is never used. If that's on purpose, call it `$_unused`"]);
     // A method that implements an interface keeps its parameters
     assert!(warnings("class Size {\n    pub number @n;\n    implement IEquals {\n        pub bool equals?(Self $other) = true;\n    }\n}\noutln(Size(1).equals?(Size(2)));").is_empty());
 }
@@ -613,6 +620,12 @@ try { throw NotImplemented('by hand'); } catch (NotImplemented $e) { outln($e.me
             "1: this isn't implemented yet: `unimplemented` throws a `NotImplemented` when it runs",
             "3: this isn't implemented yet: `unimplemented` throws a `NotImplemented` when it runs",
         ]
+    );
+    // And it leaves, like `throw`
+    assert!(
+        warnings("void f() {\n    unimplemented;\n    outln(1);\n}\nf();").iter().any(|w| w.starts_with("3: this code never runs") && w.contains("`unimplemented`")),
+        "{:?}",
+        warnings("void f() {\n    unimplemented;\n    outln(1);\n}\nf();")
     );
 }
 

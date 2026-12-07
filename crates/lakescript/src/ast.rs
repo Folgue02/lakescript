@@ -224,6 +224,10 @@ pub struct Stmt {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StmtKind {
+    /// Code with a syntax error, skipped while recovering *(see
+    /// `parser::parse_recovering`)*, with the variables written in it, so
+    /// they aren't "never used" for the checker. It never runs.
+    Skipped(Vec<String>),
     /// `let $x = ...`, `const $x = ...`, `string $x = ...`, `const list<any> $x = ...`
     Let { constant: bool, name: String, ty: Option<TypeExpr>, value: Expr },
     /// `let [$first, ...$rest] = ...`
@@ -683,6 +687,7 @@ impl fmt::Display for Stmt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use StmtKind::*;
         match &self.kind {
+            Skipped(names) => write!(f, "(skipped {})", names.iter().map(|n| format!("${n}")).collect::<Vec<_>>().join(" ")),
             Let { constant, name, ty, value } => {
                 let kw = if *constant { "const" } else { "let" };
                 let ty = ty.as_ref().map(|t| format!(" {t}")).unwrap_or_default();

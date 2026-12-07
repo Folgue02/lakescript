@@ -463,6 +463,8 @@ impl<'a> Compiler<'a> {
         self.check_stack(stmt.span)?;
         self.span = stmt.span;
         match &stmt.kind {
+            // Only in code that's being edited, which never runs
+            StmtKind::Skipped(_) => {}
             StmtKind::Let { constant, name, value, .. } => {
                 let key = format!("${name}");
                 let taken = format!("`${name}` already exists. Variables can't be declared twice");
@@ -1052,6 +1054,20 @@ impl<'a> Compiler<'a> {
             self.emit(Op::Static { name: n, variable: false });
             return;
         }
+        // A class of a module *(i.e. `time::Duration`)*
+        if let Some((module, member)) = name.split_once("::") {
+            match self.globals.find_module(module) {
+                Some(m) => {
+                    let n = self.name(member);
+                    self.emit(Op::ModuleMember { module: m, name: n, constant: false });
+                }
+                None => {
+                    self.fail(format!("there's no module named `{module}`. Import it with `use`"));
+                    self.emit(Op::Null);
+                }
+            }
+            return;
+        }
         let name = if name == "Self" {
             match self.classes.last() {
                 Some(c) => c.clone(),
@@ -1312,18 +1328,42 @@ impl<'a> Compiler<'a> {
                 info.methods.push(Rc::from(method.name.as_str()));
             }
         }
+        // Static methods, the same: several versions of one *(i.e. `from` of
+        // `IFrom<string>` and `IFrom<number>`)* are each a static method of
+        // their own, and the one with the name picks one. An interface's
+        // without a body is written by each class, so there's nothing to make
+        let mut statics: Vec<FunctionDecl> = Vec::new();
+        let mut static_versions: HashMap<String, Vec<(Vec<Option<TypeExpr>>, String)>> = HashMap::new();
         for member in &decl.members {
-            if let MemberKind::Method { decl: method, .. } = &member.kind {
+            if let MemberKind::Method { decl: method, body: true } = &member.kind {
                 if !member.is_static {
                     continue;
                 }
-                self.span = member.span;
-                let mut named = method.clone();
-                named.name = format!("{}::{}", decl.name, method.name);
-                let proto = self.function(&named)?;
-                self.emit(Op::Closure(proto));
-                info.static_methods.push(Rc::from(method.name.as_str()));
+                let same = decl.members.iter().filter(|m| {
+                    m.is_static && matches!(&m.kind, MemberKind::Method { decl: d, body: true } if d.name == method.name)
+                }).count();
+                let mut method = method.clone();
+                if same > 1 && matches!(member.origin, Origin::Implement(_)) {
+                    let list = static_versions.entry(method.name.clone()).or_default();
+                    let hidden = format!("{}#{}", method.name, list.len());
+                    list.push((method.params.iter().map(|p| p.ty.clone()).collect(), hidden.clone()));
+                    method.name = hidden;
+                }
+                statics.push(method);
             }
+        }
+        let mut names: Vec<&String> = static_versions.keys().collect();
+        names.sort();
+        for name in names {
+            statics.push(static_dispatcher(name, &static_versions[name], &decl.name, decl.span));
+        }
+        for method in &statics {
+            self.span = span;
+            let mut named = method.clone();
+            named.name = format!("{}::{}", decl.name, method.name);
+            let proto = self.function(&named)?;
+            self.emit(Op::Closure(proto));
+            info.static_methods.push(Rc::from(method.name.as_str()));
         }
         self.span = span;
         let classes = &mut self.f().proto.classes;
@@ -2002,9 +2042,19 @@ impl<'a> Compiler<'a> {
     }
 }
 
+/// The static method that picks a version of a static method with several
+/// *(see `class`)*, like `dispatcher` does for methods.
+fn static_dispatcher(name: &str, versions: &[(Vec<Option<TypeExpr>>, String)], class: &str, span: Span) -> FunctionDecl {
+    picker(name, versions, class, &[], span, true)
+}
+
 /// The method that picks a version of a method with several *(see `class`)*:
 /// the first one whose parameters' types match the arguments.
 fn dispatcher(name: &str, versions: &[(Vec<Option<TypeExpr>>, String)], class: &str, generics: &[String], span: Span) -> FunctionDecl {
+    picker(name, versions, class, generics, span, false)
+}
+
+fn picker(name: &str, versions: &[(Vec<Option<TypeExpr>>, String)], class: &str, generics: &[String], span: Span, is_static: bool) -> FunctionDecl {
     let at = |kind| Expr { kind, span };
     let count = versions.iter().map(|(p, _)| p.len()).max().unwrap_or(0);
     let params: Vec<Param> = (0..count)
@@ -2032,14 +2082,18 @@ fn dispatcher(name: &str, versions: &[(Vec<Option<TypeExpr>>, String)], class: &
             });
         }
         let args = (0..types.len()).map(|i| Arg { name: None, value: at(ExprKind::Variable(format!("_arg{i}"))), spread: false }).collect();
-        let call = at(ExprKind::MethodCall { receiver: Box::new(at(ExprKind::This)), method: hidden.clone(), args, nullable: false });
+        let call = if is_static {
+            at(ExprKind::Call { callee: Box::new(at(ExprKind::Static { class: class.to_string(), name: hidden.clone(), variable: false })), args })
+        } else {
+            at(ExprKind::MethodCall { receiver: Box::new(at(ExprKind::This)), method: hidden.clone(), args, nullable: false })
+        };
         let ret = Stmt { kind: StmtKind::Return(Some(call)), span };
         body.push(match cond {
             Some(c) => Stmt { kind: StmtKind::If { cond: c, then: Box::new(ret), otherwise: None }, span },
             None => ret,
         });
     }
-    let message = at(ExprKind::Str(format!("no version of `{class}.{name}` takes these arguments")));
+    let message = at(ExprKind::Str(format!("no version of `{class}{}{name}` takes these arguments", if is_static { "::" } else { "." })));
     let error = at(ExprKind::Call { callee: Box::new(at(ExprKind::Function("TypeError".into()))), args: vec![Arg { name: None, value: message, spread: false }] });
     body.push(Stmt { kind: StmtKind::Throw(error), span });
     FunctionDecl { name: name.to_string(), generics: Vec::new(), params, ret: None, body: FunctionBody::Block(body) }
@@ -2080,6 +2134,15 @@ pub(crate) fn command_info(decl: &ClassDecl) -> (CommandInfo, Vec<&TypeExpr>) {
             ExprKind::Float(n) => n.to_string(),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Static { name, .. } => name.to_ascii_lowercase().replace('_', "-"),
+            // `Duration::from('30s')` and `'30s'.into(Duration)`: the text it's read from
+            ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Static { name, .. } if name == "from") => match args.as_slice() {
+                [Arg { value: Expr { kind: ExprKind::Str(s), .. }, .. }] => s.clone(),
+                _ => "...".to_string(),
+            },
+            ExprKind::MethodCall { receiver, method, .. } if method == "into" => match &receiver.kind {
+                ExprKind::Str(s) => s.clone(),
+                _ => "...".to_string(),
+            },
             _ => "...".to_string(),
         });
         info.args.push(ArgInfo {
@@ -2257,6 +2320,7 @@ fn collect_stmts(stmts: &[Stmt], inside: bool, out: &mut HashSet<String>) {
 
 fn collect_stmt(stmt: &Stmt, inside: bool, out: &mut HashSet<String>) {
     match &stmt.kind {
+        StmtKind::Skipped(_) => {}
         StmtKind::Let { value, .. } | StmtKind::LetList { value, .. } => collect_expr(value, inside, out),
         StmtKind::Function(decl) => {
             if inside {
@@ -2381,7 +2445,7 @@ fn collect_expr(expr: &Expr, inside: bool, out: &mut HashSet<String>) {
             }
         }
         ExprKind::Static { class, .. } => {
-            if inside && class != "Self" {
+            if inside && class != "Self" && !class.split_once("::").is_some_and(|(m, _)| !crate::parser::is_type_name(m)) {
                 out.insert(class.clone());
             }
         }

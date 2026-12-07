@@ -629,7 +629,7 @@ impl Engine {
             ctx.exit = Some(code);
             Ok(Value::Null)
         });
-        for (name, method, _) in crate::operators::INTERFACES {
+        for (name, method, spec) in crate::operators::INTERFACES {
             let class = crate::value::Class {
                 name: Rc::from(*name),
                 interface: true,
@@ -638,7 +638,8 @@ impl Engine {
                 values: std::cell::RefCell::new(Vec::new()),
                 parent: None,
                 interfaces: Vec::new(),
-                required: vec![Rc::from(*method)],
+                // A static method is checked before the script runs, not when a class is made
+                required: if spec.is_static { Vec::new() } else { vec![Rc::from(*method)] },
                 fields: Vec::new(),
                 methods: HashMap::new(),
                 method_list: Vec::new(),

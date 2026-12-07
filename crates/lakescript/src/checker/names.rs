@@ -296,6 +296,19 @@ pub(super) fn class_code(class: &ClassRef) -> String {
     } else if let Some(exception) = &body.exception {
         code.push_str(&format!(" extends {exception}"));
     }
+    // An interface's are in its signature; a class's are `implement` blocks in its body
+    if sig.interface && !body.interfaces.is_empty() {
+        let names: Vec<String> = body
+            .interfaces
+            .iter()
+            .enumerate()
+            .map(|(i, interface)| match body.interface_args.get(i).filter(|args| !args.is_empty()) {
+                Some(args) => format!("{}<{}>", interface.0.name, args.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ")),
+                None => interface.0.name.to_string(),
+            })
+            .collect();
+        code.push_str(&format!(" extends {}", names.join(", ")));
+    }
     code
 }
 

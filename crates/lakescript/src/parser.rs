@@ -130,9 +130,10 @@ impl Parser {
         // `use` lines go at the top, before any other statement
         while self.check(&TokenKind::Keyword(Keyword::Use)) {
             let start = self.peek().span;
+            let before = self.pos;
             match self.use_decl() {
                 Ok(decl) => stmts.push(Stmt { kind: StmtKind::Use(decl), span: self.span_from(start) }),
-                Err(e) if self.recover => self.skip_statement(e),
+                Err(e) if self.recover => stmts.extend(self.skip_statement(e, before)),
                 Err(e) => return Err(e),
             }
         }
@@ -147,7 +148,7 @@ impl Parser {
             let before = self.pos;
             match self.statement() {
                 Ok(stmt) => stmts.push(stmt),
-                Err(e) if self.recover => self.skip_statement(e),
+                Err(e) if self.recover => stmts.extend(self.skip_statement(e, before)),
                 Err(e) => return Err(e),
             }
             // Recovering never stays in place: something is read every time
@@ -160,9 +161,18 @@ impl Parser {
 
     /// After an error, while recovering: notes it, and skips the rest of the
     /// statement, to its `;`, or to the end of the block it opened. A `}` that
-    /// closes the block around it stays, for that block.
-    fn skip_statement(&mut self, error: Diagnostic) {
+    /// closes the block around it stays, for that block. What was skipped,
+    /// from `from`, is kept as the variables written in it.
+    fn skip_statement(&mut self, error: Diagnostic, from: usize) -> Option<Stmt> {
         self.errors.push(error);
+        self.skip_rest();
+        let mut names = Vec::new();
+        variables_in(&self.tokens[from.min(self.pos)..self.pos], &mut names);
+        let span = self.tokens.get(from).map_or(self.last_span, |t| t.span);
+        (!names.is_empty()).then(|| Stmt { kind: StmtKind::Skipped(names), span })
+    }
+
+    fn skip_rest(&mut self) {
         let mut depth = 0usize;
         loop {
             match self.peek().kind {
@@ -193,6 +203,32 @@ impl Parser {
             self.errors.push(Diagnostic::new(message, span));
         }
         self.recover
+    }
+
+    /// The text and the `{...}` code of an f-string or a command. While
+    /// recovering, the code recovers too, so a name being written in it
+    /// *(i.e. `f"{$name.}"`)* can still be completed.
+    fn string_parts(&mut self, parts: Vec<TokenPart>) -> Result<Vec<StringPart>> {
+        let mut found = Vec::new();
+        for part in parts {
+            match part {
+                TokenPart::Text(text) => found.push(StringPart::Text(text)),
+                TokenPart::Code(tokens) => {
+                    let mut parser = Parser::new(tokens);
+                    parser.recover = self.recover;
+                    // Its depth counts from the outer code's, so nested f-strings can't go past the budget
+                    parser.stack_base = self.stack_base;
+                    parser.stack_budget = self.stack_budget;
+                    let expr = parser.expression().and_then(|expr| {
+                        parser.expect(&TokenKind::Eof, "at the end of the interpolated expression")?;
+                        Ok(expr)
+                    });
+                    self.errors.append(&mut parser.errors);
+                    found.push(StringPart::Expr(expr?));
+                }
+            }
+        }
+        Ok(found)
     }
 
     // ---- Cursor ----
@@ -558,37 +594,20 @@ impl Parser {
                 return Err(Diagnostic::new("an enum can't extend anything", self.span_from(start)));
             }
         }
-        // `implements IA, IB`: interfaces whose methods all have a default, kept as they are
-        let mut listed: Vec<TypeExpr> = Vec::new();
+        // Java's `implements IA, IB` is `implement IA;` in the body *(see ideas/language/classes.md)*
         if matches!(&self.peek().kind, TokenKind::Ident(w) if w == "implements") {
-            if kind == ClassKind::Interface {
-                return self.error_here("an interface doesn't implement other interfaces: it extends them, with `extends`");
-            }
-            self.advance();
-            loop {
-                let ty = self.parse_type()?;
-                if listed.iter().any(|t| t.kind == ty.kind) {
-                    return Err(Diagnostic::new(format!("`{ty}` is in `implements` twice"), ty.span));
-                }
-                listed.push(ty);
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
-            }
+            let what = if kind == ClassKind::Interface {
+                "an interface extends other interfaces, with `extends IA, IB`".to_string()
+            } else {
+                format!("a {word} implements an interface in its body: `implement IA {{ ... }}`, or `implement IA;` when it has no methods to write")
+            };
+            return self.error_here(format!("`implements` isn't Lakescript: {what}"));
         }
         self.expect(&TokenKind::LBrace, &format!("to start the {word}"))?;
         let values = if kind == ClassKind::Enum { self.enum_values()? } else { Vec::new() };
         let mut members = Vec::new();
-        let mut blocks = Vec::new();
-        self.members(kind, Origin::Own, &mut members, &mut blocks)?;
-        // An interface with a block is written once: its block says it's implemented
-        if let Some(ty) = blocks.iter().find(|b| listed.iter().any(|l| l.kind == b.kind)) {
-            return Err(Diagnostic::new(
-                format!("`{ty}` is in `implements` and has an `implement` block: with a block, leave it out of `implements`"),
-                ty.span,
-            ));
-        }
-        let implements: Vec<TypeExpr> = listed.into_iter().chain(blocks).collect();
+        let mut implements = Vec::new();
+        self.members(kind, Origin::Own, &mut members, &mut implements)?;
         Ok(ClassDecl { kind, name, generics, extends, implements, members, values, subcommands: Vec::new(), optional_subcommand: false, doc, span: self.span_from(start) })
     }
 
@@ -598,6 +617,7 @@ impl Parser {
         let mut members = Vec::new();
         let mut subcommands = Vec::new();
         let mut optional_subcommand = false;
+        let mut implements = Vec::new();
         loop {
             self.guard()?;
             let member_start = self.peek().span;
@@ -612,6 +632,21 @@ impl Parser {
                 TokenKind::Ident(w) => w.clone(),
                 _ => String::new(),
             };
+            // `implement IValidated { ... }`, its only methods *(the checker says which interfaces it can be)*
+            if word == "implement" {
+                self.advance();
+                let ty = self.parse_type()?;
+                if implements.iter().any(|t: &TypeExpr| t.kind == ty.kind) {
+                    return Err(Diagnostic::new(format!("`{ty}` has two `implement` blocks: its methods go in one"), ty.span));
+                }
+                implements.push(ty.clone());
+                if self.eat(&TokenKind::Semicolon) {
+                    continue;
+                }
+                self.expect(&TokenKind::LBrace, "to start the `implement` block, or `;` when it has no methods to write")?;
+                self.members(ClassKind::Command, Origin::Implement(ty), &mut members, &mut implements)?;
+                continue;
+            }
             if word == "optional" || word == "subcommand" {
                 if word == "optional" {
                     self.advance();
@@ -658,7 +693,7 @@ impl Parser {
                 TokenKind::Variable(v) => {
                     return self.error_here(format!("the arguments of a command are fields of its object, written with `@` (i.e. `@{v}`)"));
                 }
-                TokenKind::Ident(_) => return self.error_here("commands only have fields and subcommands, not methods"),
+                TokenKind::Ident(_) => return self.error_here("commands only have fields and subcommands, not methods: its checks go in `implement IValidated { list<string> validate() { ... } }`"),
                 other => return self.error_here(format!("expected a field like `@name` after the type, found {other}")),
             };
             self.advance();
@@ -672,7 +707,7 @@ impl Parser {
             name,
             generics: Vec::new(),
             extends: Vec::new(),
-            implements: Vec::new(),
+            implements,
             members,
             values: Vec::new(),
             subcommands,
@@ -731,8 +766,13 @@ impl Parser {
                         return Err(Diagnostic::new(format!("`{ty}` has two `implement` blocks: its methods go in one"), ty.span));
                     }
                     implements.push(ty.clone());
+                    // `implement IA;`: nothing to write, every method has a default
+                    if self.eat(&TokenKind::Semicolon) {
+                        continue;
+                    }
                 }
-                self.expect(&TokenKind::LBrace, &format!("to start the `{word}` block"))?;
+                let after = if word == "implement" { "to start the `implement` block, or `;` when it has no methods to write" } else { "to start the `override` block" };
+                self.expect(&TokenKind::LBrace, after)?;
                 self.members(kind, inner, out, implements)?;
                 continue;
             }
@@ -908,7 +948,7 @@ impl Parser {
             let before = self.pos;
             match self.statement() {
                 Ok(stmt) => stmts.push(stmt),
-                Err(e) if self.recover => self.skip_statement(e),
+                Err(e) if self.recover => stmts.extend(self.skip_statement(e, before)),
                 Err(e) => return Err(e),
             }
             if self.recover && self.pos == before {
@@ -1326,6 +1366,25 @@ impl Parser {
         Ok(self.binary(BinaryOp::Pow, base, exponent, start))
     }
 
+    /// What goes between `[` and `]`. On its own, so `postfix`, which every
+    /// level of nested code goes through, keeps a small frame.
+    #[inline(never)]
+    fn index(&mut self) -> Result<Expr> {
+        if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) { self.slice_from_start() } else { self.expression() }
+    }
+
+    /// A slice from the start, `$list[..3]`, the same as `$list[0..3]`.
+    fn slice_from_start(&mut self) -> Result<Expr> {
+        let dots = self.advance();
+        let inclusive = dots.kind == TokenKind::DotDotEq;
+        let zero = Expr { kind: ExprKind::Int(0), span: dots.span };
+        let end = if can_start_expression(&self.peek().kind) { Some(Box::new(self.binary_expr(PREC_RANGE + 1)?)) } else { None };
+        if end.is_none() && inclusive {
+            return self.error_here("`..=` needs an end (i.e. `$list[..=2]`)");
+        }
+        Ok(Expr { kind: ExprKind::Range { start: Box::new(zero), end, inclusive }, span: self.span_from(dots.span) })
+    }
+
     fn postfix(&mut self) -> Result<Expr> {
         let start = self.peek().span;
         let mut expr = self.primary()?;
@@ -1363,7 +1422,7 @@ impl Parser {
                 }
                 TokenKind::LBracket | TokenKind::QuestionBracket => {
                     let nullable = self.advance().kind == TokenKind::QuestionBracket;
-                    let index = self.expression()?;
+                    let index = self.index()?;
                     self.expect(&TokenKind::RBracket, "after the index")?;
                     ExprKind::Index { target: Box::new(expr), index: Box::new(index), nullable }
                 }
@@ -1452,11 +1511,11 @@ impl Parser {
             }
             TokenKind::FStr(parts) => {
                 self.advance();
-                ExprKind::Interpolated(string_parts(parts)?)
+                ExprKind::Interpolated(self.string_parts(parts)?)
             }
             TokenKind::Command(parts) => {
                 self.advance();
-                ExprKind::Command(string_parts(parts)?)
+                ExprKind::Command(self.string_parts(parts)?)
             }
             TokenKind::Regex { pattern, flags } => {
                 self.advance();
@@ -1566,6 +1625,23 @@ impl Parser {
                         TokenKind::Variable(member) => {
                             self.advance();
                             ExprKind::ModuleConstant { module: name, name: member }
+                        }
+                        // A static member of a module's class *(i.e. `time::Duration::of(...)`)*
+                        TokenKind::Ident(member) if is_type_name(&member) && self.peek_at(1) == &TokenKind::ColonColon => {
+                            self.advance();
+                            self.advance();
+                            let class = format!("{name}::{member}");
+                            match self.peek().kind.clone() {
+                                TokenKind::Variable(field) => {
+                                    self.advance();
+                                    ExprKind::Static { class, name: field, variable: true }
+                                }
+                                TokenKind::Ident(field) => {
+                                    self.advance();
+                                    ExprKind::Static { class, name: field, variable: false }
+                                }
+                                other => return self.error_here(format!("expected a method, a value or a `$field` after `{class}::`, found {other}")),
+                            }
                         }
                         TokenKind::Ident(member) => {
                             self.advance();
@@ -1837,19 +1913,22 @@ impl Parser {
 }
 
 /// Parses the expressions inside `f"..."` and `%x"..."`.
-fn string_parts(parts: Vec<TokenPart>) -> Result<Vec<StringPart>> {
-    parts
-        .into_iter()
-        .map(|part| match part {
-            TokenPart::Text(text) => Ok(StringPart::Text(text)),
-            TokenPart::Code(tokens) => {
-                let mut parser = Parser::new(tokens);
-                let expr = parser.expression()?;
-                parser.expect(&TokenKind::Eof, "at the end of the interpolated expression")?;
-                Ok(StringPart::Expr(expr))
+/// The variables written in some tokens, also in the `{...}` of f-strings
+/// and commands.
+fn variables_in(tokens: &[Token], names: &mut Vec<String>) {
+    for token in tokens {
+        match &token.kind {
+            TokenKind::Variable(name) if !names.contains(name) => names.push(name.clone()),
+            TokenKind::FStr(parts) | TokenKind::Command(parts) => {
+                for part in parts {
+                    if let TokenPart::Code(code) = part {
+                        variables_in(code, names);
+                    }
+                }
             }
-        })
-        .collect()
+            _ => {}
+        }
+    }
 }
 
 fn covers_both_bools(cases: &[Case]) -> bool {

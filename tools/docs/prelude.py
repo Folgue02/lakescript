@@ -89,6 +89,8 @@ command command(string $program, ...string $args);
 
 module std/time/native
 number now();
+number clock();
+number plus(number $millis, string $zone, number $years, number $months, number $weeks, number $days);
 list<number> fields(number $millis, string $zone);
 string format(number $millis, string $zone, ?string $format);
 number of(number $year, number $month, number $day, number $hour, number $minute, number $second, number $millisecond, string $zone);
@@ -144,6 +146,12 @@ def cells(line):
     return [c.strip().replace('\x01', '|') for c in line.strip('|').split('|')]
 
 
+def doc_line(text):
+    """A description of a table, as one line of Markdown: links keep their text,
+    since they point into the notes."""
+    return re.sub(r'\[([^\]]+)\]\([^)]*\)', r'\1', text).strip()
+
+
 def members(path):
     """The signatures in the Method/Function/Constant tables of a file."""
     lines = path.read_text().splitlines()
@@ -157,10 +165,14 @@ def members(path):
             while i < len(lines) and lines[i].strip().startswith('|'):
                 c = cells(lines[i])
                 member, returns = c[0].strip('`'), c[1].strip('`')
-                # `.as()` and `.is()` take a type, and the checker handles them itself
-                if member.startswith(('as(', 'is(')):
+                about = doc_line(c[2]) if len(c) > 2 else ''
+                # `.as()`, `.is()` and `.into()` take a type, and the checker handles them itself
+                if member.startswith(('as(', 'is(', 'into(')):
                     i += 1
                     continue
+                # The description, for hover *(see ideas/tooling/lsp.md)*
+                if about:
+                    result.append(f'/// {about}')
                 if constant:
                     result.append(f'const {returns} {member};')
                 else:

@@ -286,10 +286,11 @@ fn new(spec: &str, library: bool, example: bool) -> Result<ExitCode, Fail> {
         write(src.join("greeting.lks"), "pub string greet(string $who) = f\"Hello, {$who}!\";\n".to_string())?;
     }
     if library {
-        // The front page of its docs, and a place for its tests, which a library needs most
+        // The front page of its docs
         write(src.join("module.md"), format!("# {id}\n\nWhat {name} is for, the first page of its docs (`ferry doc`).\n"))?;
-        std::fs::create_dir_all(dir.join("tests")).map_err(|e| format!("can't create {}: {e}", dir.join("tests").display()))?;
     }
+    // A place for its tests, which every project has
+    std::fs::create_dir_all(dir.join("tests")).map_err(|e| format!("can't create {}: {e}", dir.join("tests").display()))?;
     if !library {
         let command = if example {
             format!("use std/process;\nuse {id}/greeting;\n\noutln(greeting::greet(process::args()[0] ?? 'world'));\n")
@@ -297,6 +298,8 @@ fn new(spec: &str, library: bool, example: bool) -> Result<ExitCode, Fail> {
             String::new()
         };
         write(dir.join("bin").join(format!("{name}.lks")), command)?;
+        // Its files that aren't code, for `std/resources`: a dependency's are never read, so only an application has it
+        std::fs::create_dir_all(dir.join("resources")).map_err(|e| format!("can't create {}: {e}", dir.join("resources").display()))?;
     }
     status("Created", &format!("the {kind} {id} in {}", dir.display()));
     Ok(ExitCode::SUCCESS)
@@ -813,6 +816,7 @@ fn test(filter: Option<&str>, jobs: Option<usize>) -> Result<ExitCode, Fail> {
                     Outcome::Ran(found) if found.is_empty() => {}
                     // With JSON on stderr, the results are text on stdout, like `lks --test`'s
                     Outcome::Ran(found) if json() => {
+                        let found: Vec<_> = found.into_iter().map(|r| shortened(&project, r)).collect();
                         println!("{shown}");
                         for result in &found {
                             print!("{}", lakescript::render_result(result, &shown, Paint(false)));
@@ -820,6 +824,7 @@ fn test(filter: Option<&str>, jobs: Option<usize>) -> Result<ExitCode, Fail> {
                         results.extend(found);
                     }
                     Outcome::Ran(found) => {
+                        let found: Vec<_> = found.into_iter().map(|r| shortened(&project, r)).collect();
                         eprintln!("{shown}");
                         for result in &found {
                             eprint!("{}", lakescript::render_result(result, &shown, paint()));
@@ -849,6 +854,19 @@ fn test(filter: Option<&str>, jobs: Option<usize>) -> Result<ExitCode, Fail> {
         return Err(format!("{broken} {files} couldn't run").into());
     }
     Ok(if results.iter().all(|r| r.passed()) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// A test's result with the paths of its failure as seen from the project's
+/// folder, so an error in a module reads `src/me/app/math.lks`, like the
+/// test's own file.
+fn shortened(project: &Project, mut result: lakescript::TestResult) -> lakescript::TestResult {
+    if let Some(failure) = &mut result.failure {
+        failure.file = failure.file.as_ref().map(|f| relative(project, Path::new(f)));
+        for call in &mut failure.trace {
+            call.file = call.file.as_ref().map(|f| relative(project, Path::new(f)));
+        }
+    }
+    result
 }
 
 /// A file as seen from the project's folder *(i.e. `tests/units.lks`)*.

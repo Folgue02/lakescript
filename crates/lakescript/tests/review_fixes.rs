@@ -99,6 +99,8 @@ fn a_module_that_was_left_out() {
 #[test]
 fn time_without_dates() {
     assert_eq!(run("use std/time;\noutln(time::now() > 0);"), "true\n");
+    // And durations, with timing code
+    assert_eq!(run("use std/time;\noutln(['1h30m'.into(time::Duration), time::measure(() {}) < time::Duration::of(seconds: 10)]);"), "[1h30m, true]\n");
     assert_eq!(error("use std/time/zone;"), "`std/time/zone` isn't in this program: it was built without the `dates` feature of Lakescript");
 }
 

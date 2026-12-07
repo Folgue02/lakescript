@@ -121,7 +121,39 @@ The type of a field decides how its text is read:
 - `bool`: a switch, with no value.
 - An enum: one of its values, ignoring case, with `-` for `_` *(i.e. `--mode fast` for `Mode::FAST`, `--status at-work` for `Status::AT_WORK`)*. The help lists the choices.
 - `...T`: a list, filled by giving the flag several times.
-- Any other type is an error before the script runs.
+- A class that implements `IFrom<string>`: its `from` makes one from the text *(i.e. `flag(t) Duration @timeout;` for `--timeout 5m`)*. The help writes its value as the class's name in kebab case *(i.e. `--timeout <duration>`)*.
+    - When `from` throws, its message is the mistake, after the name of the flag *(i.e. ``--timeout`: not a duration: '5x'``)*, then the usage, with code `2`. An exception without a message gets one: ``--port`: `99999` isn't a valid Port``.
+    - Its default is written like any value. The help can only show it when it's read from a string, `Duration::from('30s')` or `'30s'.into(Duration)`, which shows `(default: 30s)`; others show `...`.
+    - One value's checks go in its class's `from` *(i.e. a port in range)*, and checks across fields in `validate()` *(see Validating)*.
+- Any other type is an error before the script runs, and for a class it says to implement `IFrom<string>`.
+
+### Validating
+
+A command or subcommand can check its fields once they're read, in `implement IValidated`, the one place a command has a method:
+
+```
+command Copy {
+    string @from;
+    string @to;
+
+    implement IValidated {
+        list<string> validate() {
+            let list<string> $errors = [];
+            if (@from == @to) {
+                $errors.push('the source and the destination are the same file');
+            }
+            return $errors;
+        }
+    }
+}
+```
+
+- It returns every problem at once, and an empty list when there's none.
+- It runs on every `parse()`, `parse($list)` too, after the arguments are read: the command's first, then the chosen subcommand's. All their errors are one `UsageError`, each on its line, then the usage of the innermost command, so an uncaught one exits with code `2` like any other mistake in the arguments. `--help` exits before it.
+- A subcommand's `validate()` sees only its own fields. Checks across the command and its subcommand go in the command's, which sees `@subcommand`.
+- `IValidated` is the only interface a command implements, and any other method in a command is an error that says where its checks go.
+- There's no `parseOrExit()`: an uncaught `parse()` already prints the error and the usage and exits, and `try Git::parse()` handles it.
+- See `examples/timer.lks`.
 
 ## A script without subcommands
 

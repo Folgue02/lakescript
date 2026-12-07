@@ -28,16 +28,17 @@ target/debug/lks --message-format json --check examples/commands.lks
 | [closures.lks](closures.lks) | Anonymous functions with `->` *(also `$f -> ...` with one parameter)*, closures, functions as values, functions that call each other |
 | [control_flow.lks](control_flow.lks) | `if` and `switch` as values, `yield`, cases by type, loops, destructuring, also with the index or the key |
 | [strings.lks](strings.lks) | String literals, multi-line strings, slicing and string methods |
-| [collections.lks](collections.lks) | List and map methods: grouping, sorting (also with a comparison function), folding, counting, and `...` inside a list |
+| [collections.lks](collections.lks) | List and map methods: slices, grouping, sorting (also with a comparison function), folding, counting, and `...` inside a list |
 | [patterns.lks](patterns.lks) | `-like`, regexes with `-match` and `.match()`, path tests |
 | [errors.lks](errors.lks) | Exceptions, `try`/`catch`/`finally`, `throw` (also as an expression), `try` returning a `result`, custom exceptions as classes, `unimplemented`, and `assert` with a message |
 | [types.lks](types.lks) | Types: inference, generics, nullable values, narrowing, `.as()` and `.is()`, function types, `let` and `for` variables with a type |
 | [classes.lks](classes.lks) | Classes: fields, the constructor that takes every field, `new`, methods, static members, `extends`, `override` and `@super` |
-| [interfaces.lks](interfaces.lks) | Interfaces: `implement` blocks, `implements` in the signature for interfaces kept as they are, default methods, `Self`, interfaces that extend others, `.is()` with interfaces |
+| [interfaces.lks](interfaces.lks) | Interfaces: `implement` blocks, `implement IA;` for interfaces kept as they are, default methods, `Self`, interfaces that extend others, `.is()` with interfaces |
+| [conversions.lks](conversions.lks) | `IFrom<T>`: a class made from a string and from a number, with a static `from` in each `implement` block, and `.into(Color)`, also as `?.into()` |
 | [nulls.lks](nulls.lks) | Values that can be `null`: checks that narrow, a `never` function that stops the script, `?? fail(...)`, `$x!` with its `NullError`, `!` on any value, and `??` with a nullable right side | |
-| [enums.lks](enums.lks) | Enums: values with fields, methods, a `switch` over every value, also as a statement that ends a function and with `case null`, `values()`, `from()` and `fromIgnoreCase()` |
+| [enums.lks](enums.lks) | Enums: values with fields, methods, a `switch` over every value, also as a statement that ends a function and with `case null`, `values()`, `from()` and `fromIgnoreCase()`, and their order: `ordinal()`, `fromOrdinal()`, `<` and sorting, and `+` and `-`, which go round |
 | [generics.lks](generics.lks) | Generic classes, `Stack<string>()`, and an interface implemented with several types |
-| [operators.lks](operators.lks) | Operators on objects through `IAdd`, `IMul`, `IEquals`, `IOrdered`, `IIndex` and `IContains`, and sorting objects |
+| [operators.lks](operators.lks) | Operators on objects through `IAdd`, `IMul`, `IEquals`, `IOrdered`, `IIndex` and `IContains`, sorting objects, and printing them with `IPrintable` |
 
 ## Scripts that use the system
 
@@ -45,6 +46,7 @@ target/debug/lks --message-format json --check examples/commands.lks
 |---------|-------|-------------|
 | [greet.lks](greet.lks) | Arguments, environment variables, stderr, exit codes | `lks examples/greet.lks Ana Bo` |
 | [todo.lks](todo.lks) | A `command` with subcommands, flags, an enum, `--help` and usage errors | `lks examples/todo.lks add 'docs' -p high` |
+| [timer.lks](timer.lks) | A `command` with fields of a class read by its `IFrom<string>`, a default written as `'10s'.into(Duration)`, and `implement IValidated` that checks the fields against each other | `lks examples/timer.lks 1m30s --every 30s` |
 | [wordcount.lks](wordcount.lks) | Reading piped input | `cat ideas/README.md \| lks examples/wordcount.lks 5` |
 | [commands.lks](commands.lks) | `%x"..."` commands, safe quoting, `process::command()` | |
 | [bytes.lks](bytes.lks) | `bytes`: the `%b"..."` literal, text as UTF-8, hex and base64 with `std/bytes`, and a binary file written and read | |
@@ -64,8 +66,8 @@ target/debug/lks --message-format json --check examples/commands.lks
 | [http.lks](http.lks) | `std/http`: a request, its status and headers, JSON answers, `NetworkError` and downloading | `lks examples/http.lks https://api.github.com/repos/rust-lang/rust` |
 | [templates/templates.lks](templates/templates.lks) | `std/template`: `{{ }}` tags, `for` and `if` blocks, a text template and an HTML template, `page.html.elks`, that escapes its values, `raw()` | |
 | [testing.lks](testing.lks) | Tests: functions named `test...`, `assert`, `test::throws`, `beforeEach` and `afterEach`, `test::tempDir()`, and `withoutAccents()` in a slug | `lks --test examples/testing.lks` |
-| [time.lks](time.lks) | `std/time`: timing code with `time::now()` in milliseconds | |
-| [dates.lks](dates.lks) | `std/time` and `std/time/zone`: parsing and formatting dates with Java's letters, ISO 8601, the same instant in other zones, comparing and sorting dates | |
+| [time.lks](time.lks) | `std/time`: timing code with `time::measure()` and a stopwatch, which give a `time::Duration`, and durations read, printed and added | |
+| [dates.lks](dates.lks) | `std/time` and `std/time/zone`: parsing and formatting dates with Java's letters, ISO 8601, the same instant in other zones, comparing and sorting dates, the `Duration` between two, and `plus(months: 2)` and `+` with a duration | |
 | [modules/main.lks](modules/main.lks) | `use` and `pub` with modules next to the script, in folders, with aliases, typed `pub const`s and a module's private `let` | |
 | [shop/main.lks](shop/main.lks) | A file per type: `use store/Customer;` imports the class itself, and `Customer` and `Order` use each other, with no `use` for the types in their own folder | |
 | [backup/backup.lks](backup/backup.lks) | A real script: arguments, a JSON config, a helper module, `tar`, rotating old backups | `lks examples/backup/backup.lks <folder> <backups folder>` |

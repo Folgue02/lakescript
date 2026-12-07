@@ -123,3 +123,49 @@ fn dates_that_dont_exist() {
 fn the_native_part_is_hidden() {
     assert!(error("use std/time/native;").contains("there's no module `std/time/native`"));
 }
+
+#[test]
+fn durations() {
+    let out = run("const $t = '1h30m'.into(time::Duration);
+        outln([$t, $t.minutes(), $t.hours(), $t * 2, $t / 4, -$t, $t + '15s'.into(time::Duration)]);
+        outln(['90s', '1.5h', '250ms', '-5m', '2d3h4m5.5s', '0s', ' 1m '].map($s -> time::Duration::from($s)));
+        outln([time::Duration::of(days: 1, hours: 12), time::Duration::of(millis: 1250), time::Duration::of(millis: 0.5)]);
+        outln([time::Duration::of(seconds: 5) > time::Duration::of(millis: 4999), time::Duration::of(minutes: 1) == '60s'.into(time::Duration)]);
+        outln(['3m', '1h', '20s'].map($s -> $s.into(time::Duration)).sort());
+        outln(f\"took {time::Duration::of(millis: 1250)}\");");
+    assert_eq!(
+        out,
+        "[1h30m, 90, 1.5, 3h, 22m30s, -1h30m, 1h30m15s]\n[1m30s, 1h30m, 250ms, -5m, 2d3h4m5.5s, 0s, 1m]\n[1d12h, 1.25s, 0.5ms]\n[true, true]\n[20s, 3m, 1h]\ntook 1.25s\n"
+    );
+    assert!(error("'5x'.into(time::Duration);").contains("`5x` isn't a length of time"));
+    assert!(error("time::Duration::from('5');").contains("isn't a length of time"));
+}
+
+#[test]
+fn dates_plus_durations() {
+    let out = run("const $d = time::of(2026, 1, 31, zone: zone::utc());
+        outln($d.plus(months: 1).format('yyyy-MM-dd'));
+        const $later = $d + time::Duration::of(hours: 36);
+        outln([$later, $later - $d, ($later - $d).hours()]);
+        outln([$d.minus(days: 1, hours: 2), $d - time::Duration::of(minutes: 90), $d.plus(years: 1, weeks: 1)]);
+        // A day across a change of the clocks: the next day at the same time, or 24 hours
+        const $spring = time::of(2026, 3, 28, 12, zone: $madrid);
+        outln([$spring.plus(days: 1), $spring + time::Duration::of(days: 1)]);
+        // A date prints as ISO 8601
+        outln(f\"{$d}\");");
+    assert_eq!(
+        out,
+        "2026-02-28\n[2026-02-01T12:00:00Z, 1d12h, 36]\n[2026-01-29T22:00:00Z, 2026-01-30T22:30:00Z, 2027-02-07T00:00:00Z]\n[2026-03-29T12:00:00+02:00, 2026-03-29T13:00:00+02:00]\n2026-01-31T00:00:00Z\n"
+    );
+    assert!(error("time::of(2026, 1, 1).plus(days: 1.5);").contains("`days` is a whole number, not 1.5"));
+}
+
+#[test]
+fn timing_code() {
+    let out = run("const $took = time::measure(() { let $x = 0; for ($i in 0..1000) { $x += $i; } });
+        outln([$took.is(time::Duration), $took >= time::Duration::of(), $took < time::Duration::of(seconds: 10)]);
+        const $watch = time::stopwatch();
+        const $first = $watch.elapsed();
+        outln($watch.elapsed() >= $first);");
+    assert_eq!(out, "[true, true, true]\ntrue\n");
+}

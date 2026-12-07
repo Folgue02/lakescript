@@ -31,6 +31,24 @@ pub fn register(m: &mut Exports) {
         ];
         Ok(Value::list(parts.into_iter().map(Value::Int).collect()))
     });
+    // `Date.plus()`: the parts of the calendar, in the date's zone
+    m.function("plus", |_, values| {
+        let a = Args::new("Date.plus", values, 6, 6)?;
+        let zoned = zoned(a.num(0)?, &a.str(1)?)?;
+        let mut parts = [0i64; 4];
+        for (i, part) in parts.iter_mut().enumerate() {
+            let n = a.num(i + 2)?;
+            if n.fract() != 0.0 {
+                let name = ["years", "months", "weeks", "days"][i];
+                return Err(NativeError::new(VALUE_ERROR, format!("`{name}` is a whole number, not {}: a part of a day goes in `hours`", crate::value::format_number(n))));
+            }
+            *part = n as i64;
+        }
+        let [years, months, weeks, days] = parts;
+        let span = jiff::Span::new().try_years(years).and_then(|s| s.try_months(months)).and_then(|s| s.try_weeks(weeks)).and_then(|s| s.try_days(days));
+        let later = span.and_then(|s| zoned.checked_add(s)).map_err(|e| NativeError::new(VALUE_ERROR, format!("that date is out of range: {}", reason(&e))))?;
+        Ok(Value::Int(later.timestamp().as_millisecond()))
+    });
     m.function("format", |_, values| {
         let a = Args::new("Date.format", values, 3, 3)?;
         let zoned = zoned(a.num(0)?, &a.str(1)?)?;

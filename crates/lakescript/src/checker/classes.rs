@@ -83,6 +83,10 @@ impl Checker<'_> {
         let implemented: Vec<&TypeExpr> = if interface { decl.extends.iter().collect() } else { decl.implements.iter().collect() };
         for ty in implemented {
             match self.ty(ty)? {
+                // A command has no methods but `validate()` *(see ideas/language/cli.md)*
+                Ty::Object(i, _) if class.0.command && &*i.0.name != "IValidated" => {
+                    return self.fail(format!("a command only implements `IValidated`, for its checks, and `{}` isn't it", i.0.name), ty.span);
+                }
                 Ty::Object(i, args) if i.0.interface => {
                     if i.is_a(class) {
                         return self.fail(format!("`{}` can't extend itself, directly or through other interfaces", decl.name), ty.span);
@@ -101,7 +105,7 @@ impl Checker<'_> {
             match t {
                 Ty::Object(p, _) if p.0.interface => {
                     return self.fail(
-                        format!("`{}` is an interface: a class implements it with `implements {}` or an `implement {} {{ ... }}` block, it doesn't extend it", p.0.name, p.0.name, p.0.name),
+                        format!("`{}` is an interface: a class implements it with an `implement {} {{ ... }}` block, or `implement {};` when it has no methods to write, it doesn't extend it", p.0.name, p.0.name, p.0.name),
                         parent.span,
                     );
                 }
@@ -143,6 +147,14 @@ impl Checker<'_> {
                     }
                 }
                 MemberKind::Method { decl: method, body: has_body } => {
+                    if method.name == "into" && !member.is_static {
+                        return self.fail("every value has `.into()`, which makes an object of the class it's given (i.e. `$text.into(Duration)`), so a class can't have its own: implement `IFrom` in the class it makes", member.span);
+                    }
+                    // How an object prints is written where it comes from *(see Printing in ideas/language/classes.md)*
+                    let printable = matches!(&member.origin, Origin::Implement(TypeExpr { kind: TypeKind::Named { name, .. }, .. }) if name == "IPrintable");
+                    if method.name == "toString" && !member.is_static && !interface && !printable {
+                        return self.fail("every value has `.toString()`: a class that prints in its own way writes it in `implement IPrintable { string toString() = ...; }`", member.span);
+                    }
                     let sig = self.method_signature(method, member.span)?;
                     // The methods of interfaces, and of the blocks that implement them, are always public
                     let public = member.public || interface || matches!(member.origin, Origin::Implement(_));
@@ -164,7 +176,8 @@ impl Checker<'_> {
                         let same_params = first.ty.params == entry.ty.params;
                         if now == before && !same_params {
                             // The same interface with other types *(i.e. `IMul<number>` and `IMul<Vector>`)*
-                            body.overloads.entry(method.name.clone()).or_insert_with(|| vec![first]).push(entry);
+                            let overloads = if member.is_static { &mut body.static_overloads } else { &mut body.overloads };
+                            overloads.entry(method.name.clone()).or_insert_with(|| vec![first]).push(entry);
                             continue;
                         }
                         if same_params {
@@ -242,6 +255,13 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// Whether a class implements `IFrom<string>`, so its objects can be made
+    /// from text *(i.e. for the fields of a command)*.
+    fn made_from_strings(&self, class: &ClassRef) -> bool {
+        let Some(Ty::Object(from, _)) = self.scopes[0].types.get("IFrom").cloned() else { return false };
+        class.ancestor_args(&[], &from).iter().any(|v| v.first() == Some(&Ty::Str))
+    }
+
     /// The rules of a command's fields, its `subcommand` field, and `parse()` and `help()`.
     fn command_members(&mut self, decl: &ClassDecl, class: &ClassRef, body: &mut ClassBody) -> Check<()> {
         let mut shorts: Vec<char> = Vec::new();
@@ -258,9 +278,16 @@ impl Checker<'_> {
                 Ty::Nullable(i) => (**i).clone(),
                 t => t.clone(),
             };
-            let fits = matches!(&inner, Ty::Str | Ty::Number | Ty::Bool) || matches!(&inner, Ty::Object(c, _) if c.0.is_enum);
+            let fits = matches!(&inner, Ty::Str | Ty::Number | Ty::Bool) || matches!(&inner, Ty::Object(c, _) if c.0.is_enum || self.made_from_strings(c));
             if !fits {
-                return self.fail(format!("the arguments of a command are strings, numbers, bools or enums, and `{name}` is {}", a(&field)), member.span);
+                let mut message = format!("the arguments of a command are strings, numbers, bools, enums or classes with `IFrom<string>`, and `{name}` is {}", a(&field));
+                if let Ty::Object(c, _) = &inner
+                    && !c.0.interface
+                    && !c.0.command
+                {
+                    message = format!("`{name}` is {}, which can't be read from the command line: implement `IFrom<string>` in `{}`, and its `from` makes one from the text", a(&field), c.0.name);
+                }
+                return self.fail(message, member.span);
             }
             if let Some(f) = flag {
                 if f.count && inner != Ty::Number {
@@ -341,6 +368,7 @@ impl Checker<'_> {
             ("values", method(Vec::new(), Vec::new(), Ty::List(Box::new(this.clone())))),
             ("from", method(vec![Ty::Str], vec!["name"], this.clone())),
             ("fromIgnoreCase", method(vec![Ty::Str], vec!["name"], this.clone())),
+            ("fromOrdinal", method(vec![Ty::Number], vec!["ordinal"], this.clone())),
         ];
         for (name, sig) in builtins {
             if body.static_methods.contains_key(name) || body.values.iter().any(|v| v == name) {
@@ -348,10 +376,12 @@ impl Checker<'_> {
             }
             body.static_methods.insert(name.to_string(), sig);
         }
-        if body.methods.contains_key("name") {
-            return self.fail(format!("every enum value has `name()`, so `{}` can't declare it", decl.name), decl.span);
+        for (name, ret) in [("name", Ty::Str), ("ordinal", Ty::Number)] {
+            if body.methods.contains_key(name) {
+                return self.fail(format!("every enum value has `{name}()`, so `{}` can't declare it", decl.name), decl.span);
+            }
+            body.methods.insert(name.into(), method(Vec::new(), Vec::new(), ret));
         }
-        body.methods.insert("name".into(), method(Vec::new(), Vec::new(), Ty::Str));
         Ok(())
     }
 
@@ -440,64 +470,82 @@ impl Checker<'_> {
         if self.recording() {
             self.note_members(decl, &class, span);
         }
+        // Each member on its own: one with an error is skipped, and the next one checked
         for member in &decl.members {
-            match &member.kind {
-                MemberKind::Field { name, value: Some(value), .. } => {
-                    let ty = if member.is_static {
-                        class.0.body.borrow().statics[name].ty.clone()
-                    } else {
-                        class.0.body.borrow().fields.iter().find(|f| f.name == *name).unwrap().ty.clone()
-                    };
-                    self.this.push(This { class: class.clone(), self_param: false, is_static: member.is_static, constructor: false });
-                    let found = self.expr(value, Some(&ty));
-                    self.this.pop();
-                    let found = found?;
-                    if !self.assignable(&found, &ty) {
-                        let found = self.resolve(&found);
-                        return self.fail(format!("`{name}` is {}, so it can't hold {}", a(&ty), a(&found)), value.span);
+            let mark = self.mark();
+            let in_pub = self.in_pub;
+            if let Err(error) = self.member_code(decl, &class, parent.is_some(), member) {
+                self.restore(mark);
+                self.in_pub = in_pub;
+                self.errors.push(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// The code of one of a class's members: a field's value, a method's or
+    /// constructor's body.
+    fn member_code(&mut self, decl: &ClassDecl, class: &ClassRef, has_parent: bool, member: &Member) -> Check<()> {
+        let class = class.clone();
+        match &member.kind {
+            MemberKind::Field { name, value: Some(value), .. } => {
+                let ty = if member.is_static {
+                    class.0.body.borrow().statics[name].ty.clone()
+                } else {
+                    class.0.body.borrow().fields.iter().find(|f| f.name == *name).unwrap().ty.clone()
+                };
+                self.this.push(This { class: class.clone(), self_param: false, is_static: member.is_static, constructor: false });
+                let found = self.expr(value, Some(&ty));
+                self.this.pop();
+                let found = found?;
+                if !self.assignable(&found, &ty) {
+                    let found = self.resolve(&found);
+                    return self.fail(format!("`{name}` is {}, so it can't hold {}", a(&ty), a(&found)), value.span);
+                }
+            }
+            MemberKind::Field { .. } => {}
+            MemberKind::Method { decl: method, body } => {
+                if !body {
+                    return Ok(());
+                }
+                let table = if member.is_static { "static_methods" } else { "methods" };
+                let overloaded = {
+                    let b = class.0.body.borrow();
+                    if member.is_static { b.static_overloads.contains_key(&method.name) } else { b.overloads.contains_key(&method.name) }
+                };
+                let mut sig = if overloaded {
+                    Rc::new(self.member_signature(&class, method, member.span)?)
+                } else {
+                    let b = class.0.body.borrow();
+                    let t = if table == "methods" { &b.methods } else { &b.static_methods };
+                    t[&method.name].ty.clone()
+                };
+                if class.0.interface {
+                    // A default is checked with `Self` as the interface: it works for any class that implements it
+                    let map = HashMap::from([(Rc::from("Self"), class.this_type())]);
+                    if let Ty::Func(f) = Ty::Func(sig.clone()).substitute(&map) {
+                        sig = f;
                     }
                 }
-                MemberKind::Field { .. } => {}
-                MemberKind::Method { decl: method, body } => {
-                    if !body {
-                        continue;
-                    }
-                    let table = if member.is_static { "static_methods" } else { "methods" };
-                    let overloaded = class.0.body.borrow().overloads.contains_key(&method.name);
-                    let mut sig = if overloaded {
-                        Rc::new(self.member_signature(&class, method, member.span)?)
-                    } else {
-                        let b = class.0.body.borrow();
-                        let t = if table == "methods" { &b.methods } else { &b.static_methods };
-                        t[&method.name].ty.clone()
-                    };
-                    if class.0.interface {
-                        // A default is checked with `Self` as the interface: it works for any class that implements it
-                        let map = HashMap::from([(Rc::from("Self"), class.this_type())]);
-                        if let Ty::Func(f) = Ty::Func(sig.clone()).substitute(&map) {
-                            sig = f;
-                        }
-                    }
-                    self.check_override(decl, &class, member, method)?;
-                    self.this.push(This { class: class.clone(), self_param: false, is_static: member.is_static, constructor: false });
-                    // A method that implements an interface or overrides one keeps its parameters, used or not
-                    let outer = std::mem::replace(&mut self.warn_params, member.origin == Origin::Own && !class.0.interface);
-                    let result = self.method_body(method, &sig, member.span);
-                    self.warn_params = outer;
-                    self.this.pop();
-                    result?;
-                }
-                MemberKind::Constructor(ctor) => {
-                    let sig = class.0.body.borrow().constructor.clone().unwrap();
-                    // Counted while its code is checked, so text that looks like the call isn't one
-                    let before = self.super_calls;
-                    self.this.push(This { class: class.clone(), self_param: false, is_static: false, constructor: true });
-                    let result = self.method_body(ctor, &sig, member.span);
-                    self.this.pop();
-                    result?;
-                    if parent.is_some() && self.super_calls == before {
-                        return self.fail(format!("the constructor of `{}` must call `@super(...)`, the constructor of its superclass", decl.name), member.span);
-                    }
+                self.check_override(decl, &class, member, method)?;
+                self.this.push(This { class: class.clone(), self_param: false, is_static: member.is_static, constructor: false });
+                // A method that implements an interface or overrides one keeps its parameters, used or not
+                let outer = std::mem::replace(&mut self.warn_params, member.origin == Origin::Own && !class.0.interface);
+                let result = self.method_body(method, &sig, member.span);
+                self.warn_params = outer;
+                self.this.pop();
+                result?;
+            }
+            MemberKind::Constructor(ctor) => {
+                let sig = class.0.body.borrow().constructor.clone().unwrap();
+                // Counted while its code is checked, so text that looks like the call isn't one
+                let before = self.super_calls;
+                self.this.push(This { class: class.clone(), self_param: false, is_static: false, constructor: true });
+                let result = self.method_body(ctor, &sig, member.span);
+                self.this.pop();
+                result?;
+                if has_parent && self.super_calls == before {
+                    return self.fail(format!("the constructor of `{}` must call `@super(...)`, the constructor of its superclass", decl.name), member.span);
                 }
             }
         }
@@ -602,11 +650,16 @@ impl Checker<'_> {
             // The interface's type parameters are the types of this block, and `Self` is the class
             let mut map = interface.map(&interface_args);
             map.insert(Rc::from("Self"), class.this_type());
-            if member.is_static {
-                return self.fail("the methods of an `implement` block can't be `static`", member.span);
-            }
-            let Some((expected, owner)) = interface.find_method(&method.name) else {
-                return self.fail(format!("`{}` has no method `{}`, so it can't go in its `implement` block", interface.0.name, method.name), member.span);
+            let found_in = if member.is_static { static_method_of(&interface, &method.name) } else { interface.find_method(&method.name) };
+            let Some((expected, owner)) = found_in else {
+                let what = if member.is_static { "static method" } else { "method" };
+                let mut message = format!("`{}` has no {what} `{}`, so it can't go in its `implement` block", interface.0.name, method.name);
+                if !member.is_static && static_method_of(&interface, &method.name).is_some() {
+                    message = format!("`{}` of `{}` is static, so it's written `static` here too", method.name, interface.0.name);
+                } else if member.is_static && interface.find_method(&method.name).is_some() {
+                    message = format!("`{}` of `{}` isn't static, so it isn't `static` here either", method.name, interface.0.name);
+                }
+                return self.fail(message, member.span);
             };
             if owner != interface {
                 map.extend(interface.member_map(&interface_args, &owner));
@@ -630,6 +683,17 @@ impl Checker<'_> {
             let mut all = vec![interface.clone()];
             all.extend(interface.all_interfaces());
             for i in all {
+                // Its static methods, which each class writes *(i.e. `IFrom`'s `from`)*
+                let statics: Vec<String> = i.0.body.borrow().static_methods.iter().filter(|(_, m)| !m.has_body).map(|(n, _)| n.clone()).collect();
+                for name in statics {
+                    let written = class.0.body.borrow().static_methods.get(&name).is_some_and(|m| m.has_body);
+                    if !written {
+                        return self.fail(
+                            format!("`{}` implements `{}`, but it has no static method `{name}`: write it in an `implement {} {{ ... }}` block", decl.name, i.0.name, i.0.name),
+                            decl.span,
+                        );
+                    }
+                }
                 let required: Vec<String> = i.0.body.borrow().methods.iter().filter(|(_, m)| !m.has_body).map(|(n, _)| n.clone()).collect();
                 for name in required {
                     let found = class.find(|b| b.methods.get(&name).filter(|m| m.has_body).cloned());
@@ -737,6 +801,9 @@ impl Checker<'_> {
         let Ty::Object(class, args) = object else { unreachable!("only for objects") };
         let Some(Ty::Object(iface, _)) = self.scopes[0].types.get(interface).cloned() else { unreachable!("built in") };
         let versions = class.ancestor_args(args, &iface);
+        if versions.is_empty() && class.0.is_enum {
+            return self.enum_operator(object, interface, symbol, right, span);
+        }
         if versions.is_empty() {
             return self.fail(format!("`{}` has no `{symbol}`: implement `{interface}` to give it one", class.0.name), span);
         }
@@ -765,6 +832,35 @@ impl Checker<'_> {
         self.fail(format!("`{symbol}` on {} takes {}, not {}", a(object), names.join(" or "), a(&r)), at)
     }
 
+    /// What every enum has without implementing the interfaces: its values are
+    /// ordered by position, and `+` and `-` with a number move between them
+    /// *(see Enums in ideas/language/classes.md)*.
+    fn enum_operator(&mut self, object: &Ty, interface: &str, symbol: &str, right: Option<(&Ty, Span)>, span: Span) -> Check<Ty> {
+        let Ty::Object(class, _) = object else { unreachable!("only for objects") };
+        let right = right.map(|(t, s)| (self.resolve(t), s));
+        match interface {
+            "IOrdered" => {
+                if let Some((r, at)) = &right
+                    && !matches!(r, Ty::Any | Ty::Var(_))
+                    && !matches!(r, Ty::Object(c, _) if c == class)
+                {
+                    return self.fail(format!("`{symbol}` compares `{}` with another value of `{}`, not {}", class.0.name, class.0.name, a(r)), *at);
+                }
+                Ok(Ty::Number)
+            }
+            "IAdd" | "ISub" => {
+                if let Some((r, at)) = &right
+                    && !matches!(r, Ty::Any | Ty::Var(_) | Ty::Number)
+                {
+                    let hint = if matches!(r, Ty::Object(c, _) if c == class) { ": the distance between two values is `$b.ordinal() - $a.ordinal()`" } else { "" };
+                    return self.fail(format!("`{symbol}` on {} takes a number of positions to move, not {}{hint}", a(object), a(r)), *at);
+                }
+                Ok(object.clone())
+            }
+            _ => self.fail(format!("`{}` has no `{symbol}`: implement `{interface}` to give it one", class.0.name), span),
+        }
+    }
+
     /// The type of the value `$x[k] = v` takes on an object, from its `ISetIndex<K, V>`.
     pub(super) fn set_index_type(&mut self, object: &Ty, key: &Ty, key_span: Span, span: Span) -> Check<Ty> {
         let Ty::Object(class, args) = object else { unreachable!("only for objects") };
@@ -791,6 +887,16 @@ impl Checker<'_> {
     pub(super) fn class_named(&self, name: &str) -> Option<ClassRef> {
         if name == "Self" {
             return self.this.last().map(|t| t.class.clone());
+        }
+        // A class of a module *(i.e. `time::Duration`)*
+        if let Some((module, member)) = name.split_once("::")
+            && !crate::parser::is_type_name(module)
+        {
+            let m = self.scopes.iter().rev().find_map(|s| s.modules.get(module))?;
+            return match m.types.get(member) {
+                Some(Ty::Object(c, _)) => Some(c.clone()),
+                _ => None,
+            };
         }
         match self.scopes.iter().rev().find_map(|s| s.types.get(name)) {
             Some(Ty::Object(c, _)) => Some(c.clone()),
@@ -924,6 +1030,12 @@ impl Checker<'_> {
                 return self.fail(format!("`{}` has no static method named `{name}`", c.0.name), span);
             };
             self.check_access(method.public, &c, &format!("`{}::{name}()`", c.0.name), span)?;
+            if c.0.interface && !method.has_body {
+                return self.fail(
+                    format!("`{}::{name}()` has no code of its own: each class that implements `{}` writes it, so it's called on the class (i.e. `Duration::{name}(...)`)", c.0.name, c.0.name),
+                    span,
+                );
+            }
             if self.recording() {
                 let show = super::names::Show::Func { name: format!("{}::{name}", c.0.name), ty: Ty::Func(method.ty.clone()) };
                 let place = super::names::class_place(&c, Some(&format!("::{name}")), name);
@@ -934,7 +1046,14 @@ impl Checker<'_> {
     }
 }
 
-/// Every field of a class's objects, the superclasses' first.
+/// A static method of an interface, or of the interfaces it extends, and
+/// the interface it's in.
+fn static_method_of(interface: &ClassRef, name: &str) -> Option<(MemberSig, ClassRef)> {
+    std::iter::once(interface.clone())
+        .chain(interface.all_interfaces())
+        .find_map(|i| i.0.body.borrow().static_methods.get(name).cloned().map(|m| (m, i.clone())))
+}
+
 /// Every field of a class's objects, the superclasses' first, with the types
 /// given to the class's type parameters.
 fn all_fields(class: &ClassRef, args: &[Ty]) -> Vec<FieldSig> {
@@ -964,6 +1083,8 @@ fn make_operator_interfaces() -> Vec<(String, Ty)> {
             "bool" => Ty::Bool,
             "number" => Ty::Number,
             "void" => Ty::Void,
+            "string" => Ty::Str,
+            "list<string>" => Ty::List(Box::new(Ty::Str)),
             other => Ty::Param(Rc::from(other)),
         };
         let generics: Vec<Rc<str>> = spec.generics.iter().map(|g| Rc::from(*g)).collect();
@@ -976,7 +1097,8 @@ fn make_operator_interfaces() -> Vec<(String, Ty)> {
             generics: Vec::new(),
         };
         let mut body = ClassBody::default();
-        body.methods.insert(method.to_string(), MemberSig { ty: Rc::new(sig), public: true, has_body: false });
+        let table = if spec.is_static { &mut body.static_methods } else { &mut body.methods };
+        table.insert(method.to_string(), MemberSig { ty: Rc::new(sig), public: true, has_body: false });
         let class = ClassRef(Rc::new(ClassSig { name: Rc::from(*name), interface: true, is_enum: false, command: false, generics, body: RefCell::new(body), places: Default::default() }));
         out.push((name.to_string(), Ty::Object(class, Vec::new())));
     }

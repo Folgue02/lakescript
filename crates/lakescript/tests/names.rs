@@ -37,7 +37,9 @@ fn variables_and_functions() {
     assert_eq!(line_of(source, count), 1);
 
     let push = at(&names, source, "push", 0);
-    assert_eq!(push.about.as_deref(), Some("A method of `list`."));
+    // With its description from the notes, like `ferry doc` shows it
+    let about = push.about.as_deref().unwrap();
+    assert!(about.starts_with("A method of `list`.\n\nAdds "), "{about}");
     assert_eq!(push.code, "list<number> push(...number $values)");
     assert!(push.definition.is_none());
 
@@ -116,4 +118,17 @@ fn parameters_have_their_line_of_the_comment() {
     let source = "class Box {\n    /// $by: how much bigger\n    pub void grow(number $by) {}\n}\nBox().grow(by: 2);\n";
     let found = self::names(source);
     assert_eq!(at(&found, source, "by:", 1).doc.as_deref(), Some("how much bigger"));
+}
+
+#[test]
+fn built_ins_have_their_descriptions() {
+    let source = "use std/path;\noutln('a'.upper());\nexit(0);\noutln(path::join('a', 'b'));\noutln([1].toString());\n";
+    let names = names(source);
+    let about = |text: &str| at(&names, source, text, 0).about.clone().unwrap_or_default();
+    assert!(about("upper").starts_with("A method of `string`.\n\n"), "{}", about("upper"));
+    assert!(about("upper").to_lowercase().contains("upper"), "{}", about("upper"));
+    assert!(about("exit").starts_with("A built-in function.\n\n"), "{}", about("exit"));
+    assert!(about("join").starts_with("From `std/path`.\n\n"), "{}", about("join"));
+    // A method every value has is the `any` type's
+    assert!(about("toString").starts_with("A method of `any`.\n\nThe value as text"), "{}", about("toString"));
 }

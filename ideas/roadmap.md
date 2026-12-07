@@ -115,10 +115,50 @@ Found by writing two packages with ferry, `folgue02/text` and `folgue02/table`, 
 - **A `switch` statement with a case for every value ends a function** when each case does, and a `switch` on a value that can be `null` needs `case null` or a `default` *(see [language/flow_control.md](language/flow_control.md))*.
 - Fixed: a file checked on its own that the modules it uses load back *(i.e. `lks --check store/Customer.lks`)* is checked as that module, so its class is one type, in `lks` and in the editor. In the editor, a module's declarations are read after a syntax error, and a module keeps its type errors after one *(see Rules in [language/modules.md](language/modules.md))*.
 - **`unimplemented`**, a keyword that throws the new `NotImplemented`, with a warning wherever it's left *(see [language/errors.md](language/errors.md))*, and **a message for `assert`**: `assert $x > 0, 'message';` *(see [tooling/testing.md](tooling/testing.md))*.
-- **`implements` in a class's signature**, like Java's, for interfaces kept as they are: no methods, or a default for each *(i.e. `class Note implements ITagged { ... }`, see [language/classes.md](language/classes.md))*.
+- **`implement ITagged;`** in a class, for interfaces kept as they are: no methods, or a default for each. It replaced Java's `implements` in the signature, which this phase had for a while *(see [language/classes.md](language/classes.md))*.
 - **One-parameter anonymous functions without parentheses**: `$v -> $v * 2` *(see [language/functions.md](language/functions.md))*.
 - **Every error at once**, from milestone 4 of `lks-lsp`: the checker goes on after a type error, so the editor, `lks` and `ferry check` show all of them, not only the first one *(see Every error at once in [tooling/lsp.md](tooling/lsp.md))*.
 - **`lks --check script.lks`**, which checks a script without running it, and **`--message-format json`** in `lks` and `ferry`, for tools and agents: one object on each line of stderr, for every error, warning and note *(see [tooling/lks.md](tooling/lks.md) and Errors as JSON in [tooling/diagnostics.md](tooling/diagnostics.md))*. They were in the backlog.
+
+#### Also in `v0.13.0`, from the backlog
+
+Phase 13 wasn't released yet, so these went into it *(releases are a way of organizing the work, not a promise to anyone yet)*. Done, with `examples/conversions.lks` and `examples/timer.lks`, and completion of `.into()` *(also `.as()` and `.is()`)* in `lks-lsp`.
+
+- **Static methods in interfaces that each class writes**, decided: an interface can declare `static Self from(T $value);` without a body, and every class that implements it writes it in its `implement` block *(before, an `implement` block couldn't have a `static` method)*. A class that implements the interface for several types *(`IFrom<string>` and `IFrom<number>`)* has its static methods picked by the argument's type, like instance methods already are.
+- **`IFrom<T>`**, like Rust's `From`, built on them: `implement IFrom<string> { static Self from(string $text) = ...; }`, called as `Duration::from('5m')`.
+    - `Into`, the other way, isn't an interface: Lakescript can't add interfaces to types that exist *(i.e. `string`)*, and it picks a method by its arguments, not by the type its value goes to, so `'5m'.into()` alone can't know it's a `Duration`. Asked about Java's `.<Duration>into()`: there's no such syntax, since types are never written in a call. Decided instead: `.into(T)`, a method every value has, taking the type as an argument, like `json::parse($text, User)` does *(i.e. `'5m'.into(Duration)`)*. The checker checks that `Duration` implements `IFrom<string>`, and it calls `Duration::from('5m')`. It works on built-in types too, since nothing is added to them.
+- **A class as the type of a command's field**: a class that implements `IFrom<string>` can be the type of a field or argument of a `command`, so its text is read with its `from` *(i.e. `Duration @timeout;` for `--timeout 5m`)*, besides `string`, `number`, `bool`, enums and `...T` *(see Types in [language/cli.md](language/cli.md))*. When `from` throws, the user sees the exception's message as a mistake in the arguments *(i.e. `--timeout: not a duration: '5x'`)*, then the usage, with code `2`. An exception with no message gets a default one *(i.e. ``--port`: `99999` isn't a valid Port``)*.
+- **Validating a command**, decided: a command or subcommand implements a built-in interface, `IValidated`, in an `implement` block, the one exception to commands having no methods. Its method returns the errors it finds:
+
+    ```
+    command Copy {
+        string @from;
+        string @to;
+
+        implement IValidated {
+            list<string> validate() {
+                let list<string> $errors = [];
+                if (@from == @to) {
+                    $errors.push('the source and the destination are the same file');
+                }
+                return $errors;
+            }
+        }
+    }
+    ```
+
+    - It runs on every `parse()`, `parse($list)` too, after the arguments are read and after `--help`: the command's first, then the chosen subcommand's. The errors of both are one `UsageError`, each on its line, and then the usage, so an uncaught one exits with code `2` like any other mistake in the arguments.
+    - One value's checks go in its type's `from` *(i.e. a port in range)*, and checks across fields in `validate()` *(i.e. two flags that can't go together)*.
+    - No `parseOrExit()`: an uncaught `parse()` already prints the error and the usage and exits, and `try Git::parse()` handles it.
+    - It's `list<string> validate()`: every problem at once, and an empty list when there's none.
+    - A subcommand's `validate()` sees only its own fields. Checks across the command and its subcommand go in the command's, which sees `@subcommand`.
+- **More from the backlog**, decided on 2026-12-07, after the ones above were built. Done, with `examples/time.lks`, `dates.lks`, `enums.lks` and `operators.lks`, and `module::Class::member` for the static members of a module's class *(i.e. `time::Duration::of()`, see [language/modules.md](language/modules.md))*:
+    - **Timing code**: `time::measure(() { ... })` runs a function and gives how long it took, and `time::stopwatch()` gives a `Stopwatch` whose `elapsed()` says how long since it started, for code that isn't easy to wrap in a function. Both on a clock that only moves forward, and both give a `time::Duration`, not milliseconds *(see Timing code in [stdlib/time.md](stdlib/time.md))*.
+    - **Durations**: `time::Duration`, an exact length of time, with `Duration::of(hours: 36)`, `'1h30m'.into(time::Duration)` *(it implements `IFrom<string>`, so a command can have one as a field)*, its totals *(i.e. `hours()`)*, and arithmetic. Dates get `plus(days: 3)` and `minus(...)` with named parts, and `$d + $duration`, `$d - $duration` and `$b - $a` *(a `Duration`)*. Months and years follow the calendar *(see Durations in [stdlib/time.md](stdlib/time.md))*.
+    - **`IPrintable`**: a built-in interface, `implement IPrintable { string toString() = ...; }`, that chooses how an object prints, in `outln`, f-strings and inside lists and maps. A `Duration` prints as `1d12h`, and a `Date` as ISO 8601 *(see Printing in [language/classes.md](language/classes.md))*.
+    - **The order of an enum's values**: `ordinal()`, its position *(i.e. `Color::GREEN.ordinal()` is `1`)*, `Color::fromOrdinal(1)`, values ordered by position for `<`, `>`, `sort()` and `sortedBy()`, and `+` and `-` with a number, which wrap around *(i.e. `Color::BLUE + 1` is `Color::RED`)*. Not chosen: `next()` and `previous()`, and `-` between two values *(see Enums in [language/classes.md](language/classes.md))*.
+    - **Hover shows the docs of built-in methods and functions**: `tools/docs/prelude.py` keeps the descriptions of the tables in `ideas/stdlib`, and hover shows them, like it shows the standard library's modules *(see [tooling/lsp.md](tooling/lsp.md))*.
+
 
 ### Phase 14, `v0.14.0`: editors and docs
 
@@ -141,7 +181,10 @@ Found by writing two packages with ferry, `folgue02/text` and `folgue02/table`, 
 
 ### Backlog
 
-Decided, without a phase yet. Empty: "did you mean", `lks --check` and errors as JSON, the ones that were here, went into phase 13.
+Wanted, without a phase yet. "Did you mean", `lks --check` and errors as JSON, the ones that were here before, went into phase 13, and so did timing code, durations, the order of enums and hover docs for built-ins.
+
+- Nothing right now.
+
 
 ### Before `1.0.0`
 

@@ -24,7 +24,9 @@ if ($api < $d) { ... }
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `now()` | `number` | Milliseconds since 1970-01-01 00:00 UTC, like Java's `System.currentTimeMillis()` *(i.e. `const $start = time::now(); ... outln(f"took {time::now() - $start} ms");`)*. It follows the system clock, so it can jump if the clock is changed |
+| `now()` | `number` | Milliseconds since 1970-01-01 00:00 UTC, like Java's `System.currentTimeMillis()`. It follows the system clock, so it can jump if the clock is changed: to time code there's `measure()` |
+| `measure(() -> any $fn)` | `Duration` | Runs the function and gives how long it took *(i.e. `outln(time::measure(() { build(); }))` prints `1.25s`)* |
+| `stopwatch()` | `Stopwatch` | One that starts now, for code that isn't easy to wrap in a function |
 | `date(?number $millis = null, ?Zone $zone = null)` | `Date` | The date at that instant, in milliseconds since 1970 like `now()`, or now. In the local zone, unless one is given |
 | `of(number $year, number $month, number $day, number $hour = 0, number $minute = 0, number $second = 0, number $millisecond = 0, ?Zone $zone = null)` | `Date` | The date with those parts, in the local zone unless one is given *(i.e. `time::of(2026, 12, 24, 20)`)*. A date that doesn't exist *(i.e. February 30)* throws a `ValueError` |
 | `parse(string $text, ?string $format = null, ?Zone $zone = null)` | `Date` | Reads a date written in that format *(see Formats)*. Without one, ISO 8601, the format of JSON and APIs *(i.e. `2026-11-22`, `2026-11-22T10:00:00Z`, `2026-11-22T10:00:00+01:00`)*. A text without a zone or an offset is in `$zone`, or in the local zone. One that doesn't match throws a `ValueError` |
@@ -54,9 +56,59 @@ A date and time, in a zone. From `date()`, `of()` or `parse()`. Like Java's `Zon
 | `format(?string $format = null)` | `string` | The date written in that format *(see Formats)*. Without one, ISO 8601 with its offset *(i.e. `2026-11-22T00:41:07+01:00`)*, which `parse()` reads back |
 | `millis()` | `number` | The instant, in milliseconds since 1970, like `now()` |
 | `inZone(Zone $zone)` | `Date` | The same instant in another zone *(i.e. `$d.inZone(zone::utc())`)*. Not `in`, which is a keyword |
+| `plus(number $years = 0, number $months = 0, number $weeks = 0, number $days = 0, number $hours = 0, number $minutes = 0, number $seconds = 0, number $millis = 0)` | `Date` | The date that many of each part later, given by name *(i.e. `$d.plus(days: 3)`)*. Years, months, weeks and days follow the calendar *(see Durations)* |
+| `minus(number $years = 0, number $months = 0, number $weeks = 0, number $days = 0, number $hours = 0, number $minutes = 0, number $seconds = 0, number $millis = 0)` | `Date` | The same parts, earlier |
 
 - `==` and `<` compare the instants, through `IEquals` and `IOrdered`, so dates in different zones compare right, and lists of dates can be sorted. Like Python, and like Java's `isEqual` and `isBefore`.
 - Dates are values that don't change: `inZone()` gives a new one.
+- A date prints as `format()` writes it, ISO 8601 *(i.e. `2026-11-22T00:41:07+01:00`)*, through `IPrintable`.
+- `plus()`, `minus()`, and `+` and `-` with a `Duration`: see Durations.
+
+## Durations
+
+`Duration` is an exact length of time, like Java's `Duration`: milliseconds, which can have a fraction. It's in `std/time` also without dates *(the `dates` feature)*, like `measure()` and `stopwatch()`.
+
+```
+use std/time;
+
+const $took = time::measure(() { build(); });
+outln($took);                                     // 1.25s
+outln($took.millis());                            // 1250
+
+const $d = time::of(2026, 1, 31);
+outln($d.plus(months: 1).format('yyyy-MM-dd'));   // 2026-02-28
+const $later = $d + time::Duration::of(hours: 36);
+outln($later - $d);                               // 1d12h
+outln(($later - $d).hours());                     // 36
+const $t = '1h30m'.into(time::Duration);
+```
+
+| Static method | Returns | Description |
+|---------------|---------|-------------|
+| `of(number $days = 0, number $hours = 0, number $minutes = 0, number $seconds = 0, number $millis = 0)` | `Duration` | The sum of those parts, given by name *(i.e. `Duration::of(minutes: 5)`)* |
+| `from(string $text)` | `Duration` | From `IFrom<string>`: numbers with a unit, `d`, `h`, `m`, `s` or `ms`, one after the other *(i.e. `'1h30m'`, `'90s'`, `'1.5h'`, `'250ms'`, `'-5m'`)*. Throws a `ValueError` for any other text. So `'5m'.into(time::Duration)` works, and a command can have a `time::Duration` field |
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `millis()`, `seconds()`, `minutes()`, `hours()`, `days()` | `number` | The whole length in that unit, with a fraction *(i.e. 90 minutes is `1.5` hours)* |
+
+- It prints like `from()` reads it, through `IPrintable`: days, hours and minutes, then seconds with up to 3 decimals, and milliseconds when it's less than a second *(i.e. `1d12h`, `1h30m`, `1m5.5s`, `250ms`, `0s`, `-5m`)*.
+- `+` and `-` with another `Duration`, `*` and `/` with a number, `-$d`, `==`, `<` and sorting, through the operator interfaces.
+- A day in a `Duration` is always 24 hours.
+
+### Dates and durations
+
+`Date` has `plus()` and `minus()` *(see [Date](#date))*.
+
+- `$d + $duration` and `$d - $duration` give a `Date`, and `$b - $a` gives the `Duration` between them, through `IAdd` and `ISub`.
+- In `plus()` and `minus()`, years, months, weeks and days follow the calendar, in the date's zone: the clock time stays the same, so a day across a change of the clocks is 23 or 25 hours. A day that the month doesn't have is its last day *(i.e. January 31 plus a month is February 28)*. Hours and smaller parts are exact. Like `jiff` and Java's `ZonedDateTime.plus`.
+- `$d + Duration::of(days: 1)` is always 24 hours later, since a `Duration` is exact. `plus(days: 1)` is the next day at the same time.
+
+## Timing code
+
+- `measure()` and the `Stopwatch` use a clock that only moves forward *(like Rust's `Instant` and Java's `System.nanoTime()`)*, so changing the system clock doesn't change the result, as it can with `time::now() - $start`.
+- `Stopwatch` has one method, `elapsed()`, the `Duration` since it started *(i.e. `const $t = time::stopwatch(); work(); outln(f"took {$t.elapsed()}");`)*.
+- What the function of `measure()` returns is left out: a script that needs it keeps it in a variable outside, or uses a stopwatch.
 
 ## Formats
 
@@ -115,5 +167,4 @@ A time zone, from `std/time/zone`. Two zones with the same name are equal.
 
 ## Backlog
 
-- Durations, and adding them to dates *(i.e. `$d.plus(days: 3)`)*. Until then, `time::date($d.millis() + 3 * 86400000)` adds 3 days of 24 hours.
 - Names of months and days in other languages.

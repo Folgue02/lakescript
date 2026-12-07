@@ -151,10 +151,10 @@ const SOURCES: &[(&str, &str)] = &[
     #[cfg(feature = "terminal")]
     ("std/terminal/Style", include_str!("terminal/Style.lks")),
     #[cfg(feature = "dates")]
-    ("std/time", include_str!("time.lks")),
+    ("std/time", concat!(include_str!("time.lks"), include_str!("time_duration.lks"))),
     // Without dates, `std/time` is only the current time
     #[cfg(not(feature = "dates"))]
-    ("std/time", include_str!("time_basic.lks")),
+    ("std/time", concat!(include_str!("time_basic.lks"), include_str!("time_duration.lks"))),
     #[cfg(feature = "dates")]
     ("std/time/zone", include_str!("time/zone.lks")),
 ];

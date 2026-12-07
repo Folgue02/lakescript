@@ -23,11 +23,16 @@ outln($deadline.format());
 outln($meeting.format());
 outln($deadline < $meeting ? 'The deadline comes first' : 'The meeting comes first');
 
-// Sorting dates, and the days between two of them
+// Sorting dates, and the time between two of them, a `time::Duration`
 const $dates = [$meeting, $deadline, time::of(2026, 1, 1, zone: $madrid)].sort();
 outln($dates.map(($d) -> $d.format('yyyy-MM-dd')));
-const $hours = ($meeting.millis() - $deadline.millis()) / 3600000;
-outln(f"{$hours.round()} hours from the deadline to the meeting");
+const $gap = $meeting - $deadline;
+outln(f"{$gap} from the deadline to the meeting, {$gap.hours().round()} hours");
+
+// Adding to a date: months follow the calendar, and a date prints as ISO 8601
+outln($meeting.plus(months: 2, days: 7));
+outln(time::of(2026, 1, 31, zone: $madrid).plus(months: 1).format('yyyy-MM-dd'));
+outln(($meeting + time::Duration::of(hours: 2)).format('HH:mm'));
 
 try {
     time::parse('2026-02-30');

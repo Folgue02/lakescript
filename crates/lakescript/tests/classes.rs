@@ -635,28 +635,70 @@ fn nullable_fields() {
     assert!(fails(&format!("{class}const $n = null;\noutln($n?.value);\noutln($n.value);")).contains("null"));
 }
 
-/// `implements` in the signature, for interfaces whose methods all have a
-/// default, or that have none *(see Interfaces in ideas/language/classes.md)*.
+/// `implement IA;`, for interfaces whose methods all have a default, or that
+/// have none *(see Interfaces in ideas/language/classes.md)*.
 #[test]
-fn interfaces_named_in_the_signature() {
+fn interfaces_implemented_without_a_block() {
     let i = "interface IMarker {}\ninterface IGreets {\n    string greeting() = 'hello';\n    string greet(string $who) = f\"{@greeting()}, {$who}\";\n}\n";
     let script = format!(
-        "{i}class Base {{}}\nclass Plain extends Base implements IMarker, IGreets {{}}\nenum Mood implements IGreets {{ HAPPY }}\n\
-         class Mixed implements IMarker {{\n    implement IGreets {{ string greeting() = 'hey'; }}\n}}\n\
+        "{i}class Base {{}}\nclass Plain extends Base {{\n    implement IMarker;\n    implement IGreets;\n}}\nenum Mood {{\n    HAPPY;\n    implement IGreets;\n}}\n\
+         class Mixed {{\n    implement IMarker;\n    implement IGreets {{ string greeting() = 'hey'; }}\n}}\n\
          void hello(IGreets $g) {{ outln($g.greet('Ana')); }}\n\
          hello(Plain());\nhello(Mood::HAPPY);\nhello(Mixed());\noutln([Plain().is(IMarker), Plain().is(Base), Mixed().is(IMarker)]);"
     );
     assert_eq!(run(&script), "hello, Ana\nhello, Ana\nhey, Ana\n[true, true, true]\n");
     // A method without a default needs a block
     assert_eq!(
-        rejected("interface INamed { string name(); }\nclass A implements INamed {}"),
+        rejected("interface INamed { string name(); }\nclass A { implement INamed; }"),
         "`A` implements `INamed`, but it has no method `name`: write it in an `implement INamed { ... }` block"
     );
+    assert_eq!(rejected(&format!("{i}class A {{ implement IMarker; implement IMarker {{}} }}")), "`IMarker` has two `implement` blocks: its methods go in one");
+    assert!(rejected("interface IA {}\nclass A { implement IA }").contains("or `;` when it has no methods to write"));
+    assert_eq!(rejected("class B {}\nclass A { implement B; }"), "a class can only implement interfaces, and a B isn't one");
+    // Java's `implements` says how it's written
     assert_eq!(
-        rejected(&format!("{i}class A implements IMarker {{ implement IMarker {{}} }}")),
-        "`IMarker` is in `implements` and has an `implement` block: with a block, leave it out of `implements`"
+        rejected(&format!("{i}class A implements IMarker {{}}")),
+        "`implements` isn't Lakescript: a class implements an interface in its body: `implement IA { ... }`, or `implement IA;` when it has no methods to write"
     );
-    assert_eq!(rejected(&format!("{i}class A implements IMarker, IMarker {{}}")), "`IMarker` is in `implements` twice");
-    assert_eq!(rejected(&format!("{i}interface IMore implements IMarker {{}}")), "an interface doesn't implement other interfaces: it extends them, with `extends`");
-    assert_eq!(rejected("class B {}\nclass A implements B {}"), "a class can only implement interfaces, and a B isn't one");
+    assert_eq!(rejected(&format!("{i}interface IMore implements IMarker {{}}")), "`implements` isn't Lakescript: an interface extends other interfaces, with `extends IA, IB`");
+}
+
+#[test]
+fn a_class_chooses_how_it_prints_with_iprintable() {
+    let money = "class Money {\n    pub number @cents;\n    implement IPrintable {\n        string toString() = f\"{@cents / 100} EUR\";\n    }\n}\nclass Wallet { pub list<Money> @items; }\nconst $m = Money(150);\n";
+    let script = format!(
+        "{money}outln($m);\nout([$m, Money(5)]);\nerrln('');\noutln(f\"{{$m}}!\");\noutln($m.toString());\noutln({{'a' => $m}});\noutln(Wallet([$m]));\noutln([$m, $m].join(', '));\noutln($m.is(IPrintable));"
+    );
+    assert_eq!(
+        run(&script),
+        "1.5 EUR\n[1.5 EUR, 0.05 EUR]1.5 EUR!\n1.5 EUR\n{ 'a' => 1.5 EUR }\nWallet(items: [1.5 EUR])\n1.5 EUR, 1.5 EUR\ntrue\n"
+    );
+    // What it throws goes on like from any call
+    let throws = "class A { implement IPrintable { string toString() = throw ValueError('no'); } }\ntry { outln(A()); } catch (ValueError $e) { outln($e.message()); }";
+    assert_eq!(run(throws), "no\n");
+    assert!(rejected("class A { string toString() = 'a'; }").contains("writes it in `implement IPrintable"));
+    assert!(rejected("class A { implement IPrintable { number toString() = 1; } }").contains("must be `string toString()`"));
+}
+
+#[test]
+fn enum_values_have_an_order() {
+    let script = "enum Color { RED, GREEN, BLUE }
+        outln([Color::GREEN.ordinal(), Color::fromOrdinal(2)]);
+        outln([Color::RED < Color::BLUE, Color::BLUE >= Color::GREEN, Color::GREEN > Color::BLUE]);
+        outln([Color::BLUE, Color::RED, Color::GREEN].sort());
+        // `+` and `-` wrap around
+        outln([Color::RED + 2, Color::BLUE + 1, Color::RED - 1, Color::RED + 7]);
+        let $c = Color::RED;
+        $c += 1;
+        outln($c);";
+    assert_eq!(run(script), "[1, Color::BLUE]\n[true, true, false]\n[Color::RED, Color::GREEN, Color::BLUE]\n[Color::BLUE, Color::RED, Color::BLUE, Color::GREEN]\nColor::GREEN\n");
+    // An enum's own `IOrdered` goes first
+    let own = "enum Size { BIG, SMALL; implement IOrdered { number compare(Size $o) = $o.ordinal() - @.ordinal(); } }\noutln([Size::BIG < Size::SMALL, [Size::SMALL, Size::BIG].sort()]);";
+    assert_eq!(run(own), "[false, [Size::SMALL, Size::BIG]]\n");
+    assert!(fails("enum C { A, B }\nC::fromOrdinal(2);").contains("its ordinals go from 0 to 1"));
+    assert!(fails("enum C { A, B }\noutln(C::A + 1.5);").contains("a whole number of positions"));
+    assert!(rejected("enum C { A, B }\noutln(C::A + C::B);").contains("`$b.ordinal() - $a.ordinal()`"));
+    assert!(rejected("enum C { A } enum D { X }\noutln(C::A < D::X);").contains("with another value of `C`"));
+    assert!(rejected("enum C { A; number ordinal() = 1; }").contains("can't declare it"));
+    assert!(rejected("enum C { A; static C fromOrdinal(number $n) = C::A; }").contains("can't declare it"));
 }

@@ -119,6 +119,7 @@ pub fn call(interp: &mut Interpreter, receiver: Value, method: &str, values: Vec
     match method {
         "toString" if !matches!(receiver, Value::Int(_) | Value::Float(_)) => {
             args.count(0, 0)?;
+            let _printed = interp.printable(std::slice::from_ref(&receiver), span)?;
             return Ok(Value::string(&receiver.to_string()));
         }
         "equals" => {
@@ -129,6 +130,18 @@ pub fn call(interp: &mut Interpreter, receiver: Value, method: &str, values: Vec
             args.count(1, 1)?;
             return Ok(Value::Bool(receiver.same(&args.value(0))));
         }
+        // `$text.into(Duration)`: `Duration::from($text)`, from the class's `IFrom`
+        "into" => {
+            args.count(1, 1)?;
+            let Value::Class(class) = args.value(0) else {
+                return error(format!("`.into()` takes the class to make (i.e. `.into(Duration)`), not a {}", args.value(0).type_name()), args.span);
+            };
+            let from = class.statics.borrow().get("from").map(|slot| slot.value.clone());
+            let Some(Value::Function(from)) = from else {
+                return error_as(TYPE_ERROR, format!("`.into({})` can't make one: `{}` doesn't implement `IFrom`", class.name, class.name), args.span);
+            };
+            return call_fn(interp, &from, vec![receiver], args.span);
+        }
         "typeName" => {
             args.count(0, 0)?;
             if let Value::Exception(e) = &receiver {
@@ -138,6 +151,11 @@ pub fn call(interp: &mut Interpreter, receiver: Value, method: &str, values: Vec
                 return Ok(Value::Str(o.class.name.clone()));
             }
             return Ok(Value::string(receiver.type_name()));
+        }
+        "ordinal" if matches!(&receiver, Value::Object(o) if o.enum_name.is_some()) => {
+            args.count(0, 0)?;
+            let Value::Object(o) = &receiver else { unreachable!() };
+            return Ok(Value::Int(crate::interpreter::ordinal(o) as i64));
         }
         "name" if matches!(&receiver, Value::Object(o) if o.enum_name.is_some()) => {
             args.count(0, 0)?;
@@ -1324,9 +1342,11 @@ fn list_method(interp: &mut Interpreter, receiver: &Value, list: &Rc<RefCell<Vec
         "join" => {
             a.count(0, 1)?;
             let sep = a.str_or(0, "")?;
+            let items = items();
+            let _printed = interp.printable(&items, a.span)?;
             // Written into one string, without a string for each item
             let mut text = String::new();
-            for (i, item) in items().iter().enumerate() {
+            for (i, item) in items.iter().enumerate() {
                 if i > 0 {
                     text.push_str(&sep);
                 }

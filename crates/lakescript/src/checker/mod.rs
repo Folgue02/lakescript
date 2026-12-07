@@ -897,7 +897,7 @@ impl<'a> Checker<'a> {
             }
             // After a statement that always leaves: once a block, at the first one that isn't a declaration
             if left && !warned && !is_declaration(stmt) {
-                self.warn("this code never runs: the code before it always leaves (`return`, `throw`, `break`, `continue`, `yield` or `exit()`)", stmt.span);
+                self.warn("this code never runs: the code before it always leaves (`return`, `throw`, `break`, `continue`, `yield`, `unimplemented` or `exit()`)", stmt.span);
                 warned = true;
             }
             let mark = self.mark();
@@ -1003,6 +1003,12 @@ impl<'a> Checker<'a> {
     fn stmt_inner(&mut self, stmt: &Stmt) -> Check<()> {
         let span = stmt.span;
         match &stmt.kind {
+            // Code with a syntax error: its variables are used, as far as the checker knows
+            StmtKind::Skipped(names) => {
+                for name in names {
+                    self.mark_used(name);
+                }
+            }
             StmtKind::Class(decl) => self.class(decl, span)?,
             StmtKind::Let { constant, name, ty, value } => {
                 let declared = match ty {
@@ -2113,7 +2119,10 @@ impl<'a> Checker<'a> {
                     if self.recording() {
                         let place = self.function_place(name);
                         let show = names::Show::Func { name: name.clone(), ty: Ty::Func(f.clone()) };
-                        let about = place.is_none().then(|| "A built-in function.".to_string());
+                        let about = place.is_none().then(|| match self.prelude.module("general").and_then(|g| g.docs.get(name.as_str())) {
+                            Some(doc) => format!("A built-in function.\n\n{doc}"),
+                            None => "A built-in function.".to_string(),
+                        });
                         self.note(span, span.start, "", name, show, about, place);
                     }
                     Ty::Func(f)
@@ -2150,7 +2159,11 @@ impl<'a> Checker<'a> {
                         if self.recording() {
                             let show = names::Show::Func { name: name.clone(), ty: Ty::Func(f.clone()) };
                             let place = m.places.get(name).cloned();
-                            self.note(span, span.start, &format!("{module}::"), name, show, Some(format!("From `{}`.", names::module_name(&m.path))), place);
+                            let about = match m.docs.get(name) {
+                                Some(doc) => format!("From `{}`.\n\n{doc}", names::module_name(&m.path)),
+                                None => format!("From `{}`.", names::module_name(&m.path)),
+                            };
+                            self.note(span, span.start, &format!("{module}::"), name, show, Some(about), place);
                         }
                         Ty::Func(f.clone())
                     }
@@ -2236,6 +2249,23 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Call { callee, args } => {
                 let callee_ty = self.expr(callee, None)?;
+                // A static method with a version for each type *(i.e. `from` of `IFrom<string>` and `IFrom<number>`)*
+                let callee_ty = match &callee.kind {
+                    ExprKind::Static { class, name, variable: false } => match self.class_named(class) {
+                        Some(c) => {
+                            let versions = c.0.body.borrow().static_overloads.get(name).cloned();
+                            match versions {
+                                Some(all) => {
+                                    let map = HashMap::from([(Rc::from("Self"), c.this_type())]);
+                                    Ty::Func(self.pick_overload(&all, &map, args)?.ty)
+                                }
+                                None => callee_ty,
+                            }
+                        }
+                        None => callee_ty,
+                    },
+                    _ => callee_ty,
+                };
                 match self.shallow(&callee_ty) {
                     Ty::Func(f) => {
                         let name = match &callee.kind {
@@ -2637,6 +2667,53 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `$value.into(Duration)`: an object of the class, made by its `from`,
+    /// which must take the value *(see `IFrom` in ideas/language/classes.md)*.
+    fn into_class(&mut self, value: &Ty, args: &[Arg], span: Span) -> Check<Ty> {
+        let [arg] = args else {
+            return self.fail("`.into()` takes the class to make (i.e. `$text.into(Duration)`)", span);
+        };
+        if arg.name.is_some() || arg.spread {
+            return self.fail("`.into()` takes the class to make, in order (i.e. `$text.into(Duration)`)", arg.value.span);
+        }
+        let given = self.expr(&arg.value, Some(&Ty::TypeOf(Box::new(Ty::Any))))?;
+        // A class of a module *(i.e. `time::Duration`)*, which as a value is its constructor
+        let given = match &arg.value.kind {
+            ExprKind::ModuleFunction { module, name } if crate::parser::is_type_name(name) => match self.class_named(&format!("{module}::{name}")) {
+                Some(class) => Ty::TypeOf(Box::new(Ty::Object(class, Vec::new()))),
+                None => given,
+            },
+            _ => given,
+        };
+        let class = match self.shallow(&given) {
+            Ty::TypeOf(inner) => match self.shallow(&inner) {
+                Ty::Object(class, _) => class,
+                // A type that's only known when it runs *(i.e. a `type<T>` parameter)*
+                Ty::Any | Ty::Var(_) | Ty::Param(_) => return Ok(self.shallow(&inner)),
+                other => {
+                    return self.fail(format!("`.into()` makes an object of a class that implements `IFrom`, and {} isn't one", a(&other)), arg.value.span);
+                }
+            },
+            Ty::Any | Ty::Var(_) => return Ok(Ty::Any),
+            other => return self.fail(format!("`.into()` takes the class to make (i.e. `.into(Duration)`), not {}", a(&self.resolve(&other))), arg.value.span),
+        };
+        let Some(Ty::Object(from, _)) = self.scopes[0].types.get("IFrom").cloned() else { unreachable!("built in") };
+        let versions = class.ancestor_args(&[], &from);
+        let value = self.resolve(value);
+        if versions.iter().any(|v| v.first().is_some_and(|t| self.assignable(&value, t))) {
+            return Ok(Ty::Object(class, Vec::new()));
+        }
+        if versions.is_empty() {
+            return self.fail(format!("`{}` can't be made with `.into()`: it doesn't implement `IFrom`", class.0.name), arg.value.span);
+        }
+        let mut from_types: Vec<String> = versions.iter().filter_map(|v| v.first().map(|t| format!("`IFrom<{t}>`"))).collect();
+        from_types.dedup();
+        self.fail(
+            format!("`{}` can't be made from {}: it has {}", class.0.name, a(&value), from_types.join(" and ")),
+            span,
+        )
+    }
+
     fn method(&mut self, receiver: &Expr, method: &str, args: &[Arg], nullable: bool, span: Span) -> Check<Ty> {
         let receiver_expr = receiver;
         let r = self.expr(receiver, None)?;
@@ -2650,6 +2727,10 @@ impl<'a> Checker<'a> {
                 );
             }
             r = self.shallow(inner);
+        }
+        // What every value has, before any class's own methods: no class can have its own
+        if method == "into" {
+            return self.into_class(&r, args, span);
         }
         if let Ty::Object(class, class_args) = &r {
             if let Some((m, owner)) = class.find_method(method) {
@@ -2699,8 +2780,11 @@ impl<'a> Checker<'a> {
             }
         };
         let found = self.prelude.type_sigs(key).and_then(|t| t.methods.get(method).cloned().map(|m| (m, t.params.clone())));
+        // The type whose method it is, for its description
+        let mut owner = key;
         let found = found.or_else(|| {
             let any = self.prelude.type_sigs("any")?;
+            owner = "any";
             any.methods.get(method).cloned().map(|m| (m, Vec::new()))
         });
         let Some((sig, names)) = found else {
@@ -2741,7 +2825,11 @@ impl<'a> Checker<'a> {
         let map: HashMap<Rc<str>, Ty> = names.into_iter().zip(params).collect();
         if self.recording() {
             let show = names::Show::Func { name: method.to_string(), ty: Ty::Func(sig.clone()).substitute(&map) };
-            self.note(span, receiver_expr.span.end, "", method, show, Some(format!("A method of `{key}`.")), None);
+            let about = match self.prelude.method_doc(owner, method) {
+                Some(doc) => format!("A method of `{owner}`.\n\n{doc}"),
+                None => format!("A method of `{owner}`."),
+            };
+            self.note(span, receiver_expr.span.end, "", method, show, Some(about), None);
         }
         let ret = self.call(&sig, &map, args, &format!(".{method}()"), span)?;
         if !changes_its_value(key, method) {

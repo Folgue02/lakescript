@@ -85,9 +85,9 @@ Point();                  // error: `x` has no value
 - `@super` is the object seen as its superclass: `@super(...)` calls its constructor, and `@super.sayHello()` calls the superclass's version of a method that's overridden. `super` can't be the name of a field.
 - Methods that replace the superclass's go in an `override { ... }` block, and the methods of an interface in an `implement Interface { ... }` block. So where a method is says where it comes from, and two interfaces with a method of the same name don't clash.
     - A class implements an interface when it has its `implement` block, so `.is(IEquals)` can be checked when the script runs.
-    - Or when its signature names it with `implements`, like in Java, for an interface it keeps as it is: one with no methods, or whose methods all have a default *(i.e. `class Note extends Item implements ITagged, IArchived { ... }`)*. It's the same as an empty `implement` block. Added in phase 13.
-        - `implements` comes after `extends`, and enums take it too *(i.e. `enum Mood implements IGreets { ... }`)*. An interface extends others instead, so `implements` on one is an error that says so.
-        - An interface without a default for a method needs its block, to write it: the error says so. With a block, it's left out of `implements`, so it's written once: an interface in both is an error.
+    - An interface it keeps as it is *(one with no methods, or whose methods all have a default)* has nothing to write, so its block is `implement ITagged;`, the same as `implement ITagged {}`. Enums take it too. Added in phase 13.
+        - Java's `implements IA, IB` in the signature isn't Lakescript: every interface a class implements is in its body, so where a method comes from is always written the same way. Phase 13 had it for a while, before `implement IA;` replaced it, and it was never released. Writing it is an error that says how it's written instead.
+        - An interface without a default for a method needs a block with it: the error says so. An interface is implemented once, so `implement IA;` and `implement IA { ... }` in the same class is an error.
         - Editors and ferry see them like the interfaces of blocks: `lks-lsp` shows them on hover, goes to their definition and completes their names and methods, and `ferry doc` lists them under Implements.
 
 ## Generic classes
@@ -133,6 +133,9 @@ $names.push('Ana');
 - An interface has methods, with or without a body. Every class that implements it writes the ones without a body in its `implement` block, and can replace the others, its defaults. Inside a default, `@` is the object, seen as the interface.
 - The methods of an interface, and of the blocks that implement it, are always public, so they don't take `pub`.
 - An interface has no fields and no constructor, and calling it is an error. It can have static methods.
+    - A static method with a body is the interface's own, called on it *(i.e. `IShape::unit()`)*.
+    - A static method without a body is one each class writes, in its `implement` block *(i.e. `static Self from(T $value);`)*. It's called on the class *(i.e. `Duration::from('5m')`)*: on the interface it has no code, and calling it is an error. A class that writes it without `static`, or a `static` one for an instance method, gets an error that says which one the interface has.
+    - A class that implements the interface for several types *(i.e. `IFrom<string>` and `IFrom<number>`)* has a version of the static method for each, and the argument's type picks it, like it picks instance methods *(see Equality and operators)*.
 - A class with a superclass keeps its interfaces. A method of an interface goes in its `implement` block, never with the class's own methods.
 - Like in Java, when two interfaces have a method with the same name and the same signature, one method is the method of both: it's written once, in either block, and the other block leaves it out. Writing it in both blocks is an error, and so are two interfaces whose methods have the same name and other signatures, since a class can't implement both.
 - An interface can extend other interfaces *(i.e. `interface IOrdered extends IEquals { ... }`)*. A class that implements it also implements the ones it extends, so `.is()` is true for all of them.
@@ -160,6 +163,10 @@ outln($status.name());                           // SICK
 outln(PersonStatus::values());                   // every value, in order
 outln(PersonStatus::from('SICK'));               // throws if there's no such value
 outln(PersonStatus::fromIgnoreCase('sick'));
+outln($status.ordinal());                        // 2, its position in values()
+outln(PersonStatus::fromOrdinal(0));             // PersonStatus::AT_WORK
+outln(PersonStatus::AT_WORK < $status);          // true, by position
+outln($status + 1);                              // PersonStatus::AT_WORK: it wraps around
 ```
 
 - Values are written in SCREAMING_CASE and reached with `::` *(i.e. `PersonStatus::SICK`)*. Inside the enum, `@` is the value itself.
@@ -168,7 +175,13 @@ outln(PersonStatus::fromIgnoreCase('sick'));
 - Printing a value shows its enum and its name *(i.e. `PersonStatus::SICK`)*.
 - Values are created once, in order, when the enum is declared, and calling the enum is an error. Two values are `==` only if they're the same value.
 - `from()` and `fromIgnoreCase()` throw a `ValueError` that lists the values when there's no value with that name.
-- `values`, `from`, `fromIgnoreCase` and `name` belong to every enum, so an enum can't declare its own.
+- `values`, `from`, `fromIgnoreCase`, `fromOrdinal`, `name` and `ordinal` belong to every enum, so an enum can't declare its own.
+- **Order**, decided in phase 13:
+    - `ordinal()` is a value's position in `values()`, from `0`, and `fromOrdinal($n)` gives the value at that position. A number that isn't a position throws a `ValueError` that says the range.
+    - Values are ordered by position: `<`, `<=`, `>`, `>=`, `sort()` and `sortedBy()` work on them, like Java's enums, which are `Comparable`. An enum that implements `IOrdered` itself is ordered by its own `compare`.
+    - `+` and `-` with a whole number move by that many positions, and wrap around past the ends *(i.e. for `RED, GREEN, BLUE`, `Color::RED + 2` is `BLUE`, `Color::BLUE + 1` is `RED` and `Color::RED - 1` is `BLUE`)*, so days of the week and directions go round. `+=` too. An enum that implements `IAdd` or `ISub` itself uses its own.
+    - The order changes when the values are reordered in the code, so what's saved or sent is better a field *(i.e. `@level`)* or `name()`, not `ordinal()`.
+    - Not chosen: `next()` and `previous()` *(`+ 1` and `- 1` do it)*, and `-` between two values *(`$b.ordinal() - $a.ordinal()` does it)*.
 - Without the checker, a `switch` used as a value with a case for every value is still accepted, and it throws when no case matches.
 - Like in Java, values can have fields, given when they're declared through the enum's constructor. It's the one that takes every field unless the enum writes a `new`, and it can't be called from anywhere else:
 
@@ -187,6 +200,26 @@ outln(PersonStatus::SICK.canWork);   // false
 ## Printing
 
 An object prints as its class and its fields, in the order of the constructor that takes every field *(i.e. `Point(x: 3, y: 4, label: 'home')`)*. Strings get quotes, like inside a list. A class prints as `<class Point>`.
+
+A class chooses how it prints by implementing `IPrintable`, a built-in interface, decided in phase 13:
+
+```
+class Money {
+    pub number @cents;
+
+    implement IPrintable {
+        string toString() = f"{@cents / 100} EUR";
+    }
+}
+
+outln(Money(150));          // 1.5 EUR
+outln([Money(150)]);        // [1.5 EUR]
+outln(f"{Money(150)}");     // 1.5 EUR
+```
+
+- Its `toString()` is used everywhere a value becomes text: `outln`, f-strings, `.toString()`, and the object inside a list, a map or another object.
+- It's an interface, and not a `toString()` written anywhere in the class, so where the method comes from is written, like the operators' *(and `.is(IPrintable)` works)*. A `toString()` outside the block is an error that says so.
+- `time::Duration` prints as `1d12h`, and `time::Date` as ISO 8601.
 
 ## Equality and operators
 
@@ -210,6 +243,18 @@ An object prints as its class and its fields, in the order of the constructor th
 | `IIndex<K, V>` | `V get(K $key)` | `$x[...]` |
 | `ISetIndex<K, V>` | `void set(K $key, V $value)` | `$x[...] = v`, and with `IIndex`, `$x[...] += v` and `$x[...]++` |
 | `IContains<T>` | `bool contains(T $value)` | `-in` and `-notin` |
+
+Three built-in interfaces aren't operators:
+
+| Interface | Method | Gives |
+|---|---|---|
+| `IFrom<T>` | `static Self from(T $value)` | `Class::from($value)`, `$value.into(Class)`, and fields of a command of that class when `T` is `string` *(see Types in [cli.md](cli.md))* |
+| `IPrintable` | `string toString()` | How the object prints *(see Printing)* |
+| `IValidated` | `list<string> validate()` | The checks of a command, after its arguments are read *(see Validating in [cli.md](cli.md))*. Only commands implement it, and it's the only interface they implement |
+
+- `IFrom<T>` is Rust's `From`. Rust's `Into` isn't an interface: Lakescript can't add an interface to a type that exists *(i.e. `string`)*, and it picks a method by its arguments, not by the type its value goes to. So `.into(T)` is a method every value has, which takes the type, like `json::parse($text, User)` does: `'5m'.into(Duration)` is `Duration::from('5m')`. The checker checks that `Duration` implements `IFrom<string>`, and the type of the result is `Duration`. `?.into()` gives `null` for `null`.
+    - A class can't declare its own method `into`, since every value has it.
+    - Java's `.<Duration>into()` was asked about: types are never written in a call in Lakescript, so it would be the only place.
 
 - `R` is the type of the right side and `O` the type of the result, so `$vector * 2` and a dot product `$vector * $other` can both exist. The checker knows the type of `$a + $b` from the method.
 - The object goes on the left side: `$v * 2` works, `2 * $v` doesn't. For `-in`, the object is on the right *(i.e. `'x' -in $bag`)*.
@@ -274,6 +319,7 @@ Built in steps, each with tests and examples:
 6. Done: exceptions as classes. A class extends a built-in exception, gets the field `message`, and is thrown and caught like one *(see [errors.md](errors.md))*. See `examples/errors.lks`.
 7. Done: importing a type from its own file *(i.e. `use people/Person;`)* with its rules, and modules that use each other. See `examples/shop/`.
 8. Done: `command` and `subcommand` *(see [cli.md](cli.md))*. See `examples/todo.lks`.
+9. Done, in phase 13: static methods that each class of an interface writes, `IFrom<T>` with `.into(T)`, and `IValidated` for commands. See `examples/conversions.lks` and `examples/timer.lks`.
 
 Not checked yet: that `@` isn't read before `@super(...)`, and that `@super(...)` runs once on every path. The checker only checks that the constructor has one.
 

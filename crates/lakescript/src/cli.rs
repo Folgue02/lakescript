@@ -30,7 +30,35 @@ impl Interpreter<'_> {
                 return error_as(exceptions::TYPE_ERROR, message, span);
             }
         };
-        self.parse_command(&class, &tokens, &prog, span)
+        // Each command that was given, the command first, and then what their `validate()` finds
+        let mut given = Vec::new();
+        let parsed = self.parse_command(&class, &tokens, &prog, span, &mut given)?;
+        given.reverse();
+        let mut errors = Vec::new();
+        for (class, object, _) in &given {
+            errors.extend(self.validate(class, object, span)?);
+        }
+        if !errors.is_empty() {
+            let (class, _, prog) = given.last().expect("the command itself is there");
+            let (info, _) = class.command.clone().expect("only commands are parsed");
+            let text = format!("{}\n\n{}", errors.join("\n"), usage(&info, prog));
+            return Err(Flow::Throw(exceptions::new(USAGE_ERROR, text, span)));
+        }
+        Ok(parsed)
+    }
+
+    /// What a command's `validate()` finds wrong with it, when it implements
+    /// `IValidated`.
+    fn validate(&mut self, class: &Rc<Class>, object: &Value, span: Span) -> Exec<Vec<String>> {
+        let Some(validated) = self.host.builtin_interface("IValidated") else { return Ok(Vec::new()) };
+        if !class.interfaces.iter().any(|i| Rc::ptr_eq(i, &validated)) {
+            return Ok(Vec::new());
+        }
+        let Some(method) = class.methods.get("validate").cloned() else { return Ok(Vec::new()) };
+        Ok(match self.call(&method, vec![object.clone()], Vec::new(), span)? {
+            Value::List(list) => list.borrow().iter().map(|v| v.to_string()).collect(),
+            _ => Vec::new(),
+        })
     }
 
     /// The name the script was run as, for the help: what the person typed
@@ -40,7 +68,9 @@ impl Interpreter<'_> {
         state.command_name.clone().or_else(|| state.script_name.clone()).unwrap_or_else(|| "script".to_string())
     }
 
-    fn parse_command(&mut self, class: &Rc<Class>, tokens: &[String], prog: &str, span: Span) -> Exec<Value> {
+    /// The object of a command, and of the subcommand given, which go in
+    /// `given` with the name they were run as, the subcommand first.
+    fn parse_command(&mut self, class: &Rc<Class>, tokens: &[String], prog: &str, span: Span, given_commands: &mut Vec<(Rc<Class>, Value, String)>) -> Exec<Value> {
         let (info, enums) = class.command.clone().expect("only commands are parsed");
         let usage_error = |message: String| -> Flow {
             let text = format!("{message}\n\n{}", usage(&info, prog));
@@ -100,7 +130,7 @@ impl Interpreter<'_> {
                     }
                     None => return Err(usage_error(format!("`--{name}` needs a value"))),
                 };
-                let value = convert(arg, &text, &enums).map_err(usage_error)?;
+                let value = self.convert(arg, &text, &enums, span)?.map_err(usage_error)?;
                 store(arg, index, value, &mut given, &mut lists);
                 continue;
             }
@@ -130,7 +160,7 @@ impl Interpreter<'_> {
                         } else {
                             return Err(usage_error(format!("`-{c}` needs a value")));
                         };
-                        let value = convert(arg, &text, &enums).map_err(usage_error)?;
+                        let value = self.convert(arg, &text, &enums, span)?.map_err(usage_error)?;
                         store(arg, index, value, &mut given, &mut lists);
                         break;
                     }
@@ -140,7 +170,7 @@ impl Interpreter<'_> {
             if next < positional.len() {
                 let index = positional[next];
                 let arg = &info.args[index];
-                let value = convert(arg, token, &enums).map_err(usage_error)?;
+                let value = self.convert(arg, token, &enums, span)?.map_err(usage_error)?;
                 store(arg, index, value, &mut given, &mut lists);
                 if !arg.variadic {
                     next += 1;
@@ -158,7 +188,7 @@ impl Interpreter<'_> {
                     None => return Ok(Value::Null),
                 };
                 let Value::Class(sub) = sub else { return Ok(Value::Null) };
-                subcommand = Some(self.parse_command(&sub, &tokens[i..], &format!("{prog} {token}"), span)?);
+                subcommand = Some(self.parse_command(&sub, &tokens[i..], &format!("{prog} {token}"), span, given_commands)?);
                 break;
             }
             return Err(usage_error(format!("unexpected argument `{token}`")));
@@ -190,7 +220,31 @@ impl Interpreter<'_> {
         if !info.subcommands.is_empty() {
             named.push(("subcommand".to_string(), subcommand.unwrap_or(Value::Null), span));
         }
-        self.construct_object(class, named, span)
+        let object = self.construct_object(class, named, span)?;
+        given_commands.push((class.clone(), object.clone(), prog.to_string()));
+        Ok(object)
+    }
+
+    /// The text of an argument as a value of its field's type. The outer
+    /// error is an exception that stops everything; the inner one, a
+    /// mistake in the arguments.
+    fn convert(&mut self, arg: &ArgInfo, text: &str, classes: &[Rc<Class>], span: Span) -> Exec<Result<Value, String>> {
+        let ArgType::Enum(i) = arg.kind else { return Ok(convert(arg, text, classes)) };
+        let class = &classes[i as usize];
+        if class.is_enum {
+            return Ok(convert(arg, text, classes));
+        }
+        // A class with `IFrom<string>`: its `from` makes it, and what it throws is the mistake
+        let from = class.statics.borrow().get("from").map(|slot| slot.value.clone());
+        let Some(Value::Function(from)) = from else {
+            return Ok(Err(format!("{} can't be read: `{}` doesn't implement `IFrom<string>`", shown(arg), class.name)));
+        };
+        match self.call(&from, vec![Value::string(text)], Vec::new(), span) {
+            Ok(value) => Ok(Ok(value)),
+            Err(Flow::Throw(e)) if e.message.trim().is_empty() => Ok(Err(format!("{}: `{text}` isn't a valid {}", shown(arg), class.name))),
+            Err(Flow::Throw(e)) => Ok(Err(format!("{}: {}", shown(arg), e.message))),
+            Err(other) => Err(other),
+        }
     }
 }
 
@@ -214,6 +268,7 @@ fn convert(arg: &ArgInfo, text: &str, enums: &[Rc<Class>]) -> Result<Value, Stri
         ArgType::Str => Ok(Value::string(text)),
         ArgType::Bool => Ok(Value::Bool(true)),
         ArgType::Number => parse_number(text).ok_or_else(|| format!("{} needs a number, not `{text}`", shown(arg))),
+        // An enum; a class with `IFrom<string>` is read by `Interpreter::convert`
         ArgType::Enum(i) => {
             let class = &enums[i as usize];
             let wanted = text.replace('-', "_");
@@ -304,7 +359,9 @@ fn help_text(class: &Class, prog: &str) -> String {
     };
     let describe = |arg: &ArgInfo| -> String {
         let mut text = arg.doc.clone().unwrap_or_default().replace('\n', " ");
-        if let ArgType::Enum(i) = arg.kind {
+        if let ArgType::Enum(i) = arg.kind
+            && enums[i as usize].is_enum
+        {
             text.push_str(&format!(" ({})", choices(&enums[i as usize]).join(", ")));
         }
         if let Some(default) = &arg.default {
@@ -326,6 +383,8 @@ fn help_text(class: &Class, prog: &str) -> String {
                 ArgType::Bool => String::new(),
                 _ if a.count => String::new(),
                 ArgType::Number => " <number>".to_string(),
+                // A class read by its `from`: its name *(i.e. `<duration>`)*
+                ArgType::Enum(i) if !enums[i as usize].is_enum => format!(" <{}>", kebab(&enums[i as usize].name)),
                 _ => " <value>".to_string(),
             };
             (format!("{short}--{}{value}", kebab(&a.name)), describe(a))

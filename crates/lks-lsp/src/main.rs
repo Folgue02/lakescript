@@ -563,6 +563,60 @@ impl Server {
             .collect()
     }
 
+    /// What a module has that a `use` line can import, after its `::` or in
+    /// its `{...}` *(i.e. `use std/fs::{read, wr`)*: its functions, constants
+    /// and types, without the ones already listed. `None` when the line isn't
+    /// one of those.
+    fn complete_use_items(&self, path: &Path, written: &str, text: &str, chars: &[char], line_start: usize, cursor: usize) -> Option<Vec<CompletionItem>> {
+        let (module, rest) = written.split_once("::")?;
+        if !module.chars().all(is_path_char) || module.rsplit('/').next()?.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return None;
+        }
+        let (listed, partial): (Vec<&str>, &str) = match rest.strip_prefix('{') {
+            Some(inside) => {
+                let mut names: Vec<&str> = inside.split(',').collect();
+                let partial = names.pop().unwrap_or("").trim_start();
+                (names.iter().filter_map(|n| n.split_whitespace().next()).collect(), partial)
+            }
+            None => (Vec::new(), rest),
+        };
+        let name = partial.strip_prefix('$').unwrap_or(partial);
+        if !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '?') {
+            return None;
+        }
+        // The file, with this line as a `use` of the whole module, and the cursor after it
+        let line_end = chars[cursor..].iter().position(|c| *c == '\n').map_or(chars.len(), |i| cursor + i);
+        let line = format!("use {module} as lksModule;");
+        let mut checked: String = chars[..line_start].iter().collect();
+        checked.push_str(&line);
+        checked.extend(&chars[line_end..]);
+        let mut engine = Engine::with_output(CapturedOutput::new());
+        engine.set_stack_budget(STACK_SIZE - 16 * 1024 * 1024);
+        let _ = self.run_check(&mut engine, path, &checked, Some(line_start + line.chars().count()));
+        let found = engine.completion().unwrap_or_default();
+        let from = cursor - partial.chars().count();
+        let range = Range { start: position(text, from), end: position(text, cursor) };
+        let items = found
+            .paths
+            .get("lksModule")
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|i| !listed.contains(&i.label.as_str()))
+                    .map(|i| CompletionItem {
+                        label: i.label.clone(),
+                        kind: Some(item_kind(i.kind)),
+                        detail: Some(i.detail.clone()),
+                        filter_text: Some(i.label.trim_start_matches('$').to_string()),
+                        text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: i.label.clone() })),
+                        ..Default::default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(items)
+    }
+
     /// What can be written at the cursor, from what's before it: `.`, `$`, `@`, `name::` or a word.
     fn complete(&self, at: &TextDocumentPositionParams) -> Option<CompletionResponse> {
         let path = uri_to_path(&at.text_document.uri)?;
@@ -572,10 +626,14 @@ impl Server {
         // In the path of a `use` line: folders and modules
         let line_start = chars[..cursor].iter().rposition(|c| *c == '\n').map(|i| i + 1).unwrap_or(0);
         let line: String = chars[line_start..cursor].iter().collect();
-        if let Some(written) = line.trim_start().strip_prefix("use ").map(str::trim_start)
-            && written.chars().all(is_path_char)
-        {
-            return Some(CompletionResponse::Array(self.complete_use(&path, written, &text, cursor)));
+        if let Some(written) = line.trim_start().strip_prefix("use ").map(str::trim_start) {
+            if written.chars().all(is_path_char) {
+                return Some(CompletionResponse::Array(self.complete_use(&path, written, &text, cursor)));
+            }
+            // After `path::`, or in its `{...}`: what the module has
+            if let Some(items) = self.complete_use_items(&path, written, &text, &chars, line_start, cursor) {
+                return Some(CompletionResponse::Array(items));
+            }
         }
         // `/` asks for completion only for `use` paths: after a division there's nothing to offer
         if cursor > 0 && chars[cursor - 1] == '/' {
@@ -604,9 +662,16 @@ impl Server {
             _ => Context::Word,
         };
         // A `$` alone isn't a variable yet: it gets a name, so the file can be read
+        let byte = text.char_indices().nth(cursor).map(|(b, _)| b).unwrap_or(text.len());
+        let mut after = byte;
         if matches!(context, Context::Variable) && start == cursor {
-            let byte = text.char_indices().nth(cursor).map(|(b, _)| b).unwrap_or(text.len());
             text.insert_str(byte, "lksCompleting");
+            after += "lksCompleting".len();
+        }
+        // In the `{` of an f-string not closed yet *(editors don't close it inside a string)*: it's closed, so the line can be read
+        let rest: String = chars[cursor..].iter().take_while(|c| **c != '\n').collect();
+        if open_interpolation(&line) && !closes_interpolation(&rest) {
+            text.insert(after, '}');
         }
         let mut engine = Engine::with_output(CapturedOutput::new());
         engine.set_stack_budget(STACK_SIZE - 16 * 1024 * 1024);
@@ -743,7 +808,7 @@ enum Context {
 /// The reserved words, and the names of the built-in types.
 const KEYWORDS: &[&str] = &[
     "let", "const", "if", "else", "for", "in", "while", "switch", "case", "default", "break", "continue", "return", "yield", "try", "catch", "finally", "throw", "assert", "unimplemented",
-    "true", "false", "null", "use", "pub", "class", "interface", "enum", "command", "static", "new", "override", "implement", "implements", "extends", "any", "void", "never", "bool",
+    "true", "false", "null", "use", "pub", "class", "interface", "enum", "command", "static", "new", "override", "implement", "extends", "any", "void", "never", "bool",
     "number", "string", "bytes", "regex", "range", "list", "map", "result",
 ];
 
@@ -1071,6 +1136,61 @@ fn signature_params(code: &str) -> Option<(Vec<SignatureParam>, String)> {
         }
     }
     Some((params, code.to_string()))
+}
+
+/// Whether a line, up to the cursor, ends inside the `{...}` code of an
+/// f-string *(i.e. `outln(f"hi {$name.`)*.
+fn open_interpolation(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    // Outside strings, in an f-string's text, or in its code, how deep in `{`
+    let (mut in_fstring, mut depth) = (false, 0usize);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if depth > 0 {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                // A string inside the code
+                '\'' => {
+                    i += 1;
+                    while i < chars.len() && chars[i] != '\'' {
+                        i += if chars[i] == '\\' { 2 } else { 1 };
+                    }
+                }
+                _ => {}
+            }
+        } else if in_fstring {
+            match c {
+                '\\' => i += 1,
+                '{' if chars.get(i + 1) == Some(&'{') => i += 1,
+                '{' => depth = 1,
+                '"' => in_fstring = false,
+                _ => {}
+            }
+        } else if c == '"' && i > 0 && chars[i - 1] == 'f' && (i < 2 || !(chars[i - 2].is_alphanumeric() || chars[i - 2] == '_')) {
+            in_fstring = true;
+        } else if c == '\'' || c == '"' {
+            // Any other string
+            let quote = c;
+            i += 1;
+            while i < chars.len() && chars[i] != quote {
+                i += if chars[i] == '\\' { 2 } else { 1 };
+            }
+        }
+        i += 1;
+    }
+    depth > 0
+}
+
+/// Whether the rest of a line closes the `{` of an f-string the cursor is in:
+/// a `}` before the string's `"`.
+fn closes_interpolation(rest: &str) -> bool {
+    match (rest.find('}'), rest.find('"')) {
+        (Some(brace), Some(quote)) => brace < quote,
+        (Some(_), None) => true,
+        _ => false,
+    }
 }
 
 fn is_path_char(c: char) -> bool {

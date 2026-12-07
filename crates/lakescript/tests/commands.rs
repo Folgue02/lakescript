@@ -130,7 +130,7 @@ fn subcommands_have_their_own_fields() {
 fn the_checker_finds_mistakes_with_commands() {
     assert!(rejected("command A { flag(h) bool @x; }").contains("`-h` is for `--help`"));
     assert!(rejected("command A { flag(x) bool @a; flag(x) bool @b; }").contains("use the short flag `-x`"));
-    assert!(rejected("command A { list<string> @a; }").contains("strings, numbers, bools or enums"));
+    assert!(rejected("command A { list<string> @a; }").contains("strings, numbers, bools, enums or classes"));
     assert!(rejected("command A { flag(v, count) string @v; }").contains("must be a number"));
     assert!(rejected("command A { ?string @a; string @b; }").contains("goes before `a`, which is optional"));
     assert!(rejected("command A { ...string @a; string @b; }").contains("must be the last one without `flag`"));
@@ -140,4 +140,100 @@ fn the_checker_finds_mistakes_with_commands() {
     assert!(rejected("command A { string @a; }\nnumber $n = A::parse([]).a;").contains("its value is a string"));
     assert!(rejected(&format!("{GIT}outln(switch (Git::parse([]).subcommand) {{ case Git::Push -> 1; }});")).contains("no case for `Git::Commit`"));
     assert!(rejected(&format!("{GIT}outln(Git::parse([]).subcommand.message);")).contains("has no field named `message`"));
+}
+
+const DURATION: &str = "
+class Duration {
+    pub number @seconds;
+    implement IFrom<string> {
+        static Self from(string $text) {
+            const $units = {'s' => 1, 'm' => 60, 'h' => 3600};
+            const $unit = $text[-1..];
+            if (!($unit -in $units)) throw ValueError(f\"not a duration: '{$text}'\");
+            return Duration($text[..-1].toNumber() * $units[$unit]!);
+        }
+    }
+}
+class Port {
+    pub number @n;
+    implement IFrom<string> {
+        static Self from(string $text) {
+            const $n = $text.toNumber();
+            if ($n < 1 || $n > 65535) throw ValueError();
+            return Port($n);
+        }
+    }
+}
+/// Copies a file
+command Copy {
+    string @from;
+    string @to;
+    /// How long to wait
+    flag(t) Duration @timeout = '30s'.into(Duration);
+    flag ?Port @port;
+    implement IValidated {
+        list<string> validate() {
+            let list<string> $errors = [];
+            if (@from == @to) $errors.push('the source and the destination are the same file');
+            if (@timeout.seconds > 3600) $errors.push('--timeout can be an hour at most');
+            return $errors;
+        }
+    }
+}
+string first(list<string> $args) {
+    try { Copy::parse($args); return 'ok'; } catch (UsageError $e) { return $e.message().split('\\n')[0]!; }
+}
+";
+
+#[test]
+fn fields_read_by_a_class_from_the_text() {
+    let script = format!(
+        "{DURATION}
+        const $c = Copy::parse(['a', 'b', '-t', '5m', '--port', '8080']);
+        outln([$c.timeout.seconds, $c.port?.n, Copy::parse(['a', 'b']).timeout.seconds, Copy::parse(['a', 'b']).port]);
+        outln(first(['a', 'b', '--timeout', '5x']));
+        outln(first(['a', 'b', '--port', '99999']));"
+    );
+    // Its `from`'s message, or a message of its own when it has none
+    assert_eq!(run(&script), "[300, 8080, 30, null]\n`--timeout`: not a duration: '5x'\n`--port`: `99999` isn't a valid Port\n");
+    let help = run(&format!("{DURATION}outln(Copy::help());"));
+    assert!(help.contains("-t, --timeout <duration>  How long to wait (default: 30s)"), "{help}");
+    assert!(help.contains("--port <port>"), "{help}");
+    assert!(rejected("class D { pub number @n; } command A { D @d; }").contains("implement `IFrom<string>` in `D`"));
+}
+
+#[test]
+fn commands_check_their_own_fields_with_validate() {
+    let script = format!(
+        "{DURATION}
+        outln(first(['a', 'a', '-t', '2h']));
+        try {{ Copy::parse(['a', 'a', '-t', '2h']); }} catch (UsageError $e) {{ outln($e.message().split('\\n')[1]); }}"
+    );
+    // Every error at once, then the usage
+    assert_eq!(run(&script), "the source and the destination are the same file\n--timeout can be an hour at most\n");
+    // A subcommand checks its own fields, and the command checks across them
+    let git = "
+    command Git {
+        flag bool @dry;
+        subcommand Push {
+            string @remote;
+            flag bool @force;
+            implement IValidated {
+                list<string> validate() { return @remote == 'x' ? ['no remote x'] : []; }
+            }
+        }
+        implement IValidated {
+            list<string> validate() {
+                const $sub = @subcommand;
+                return $sub.is(Git::Push) && @dry && $sub.force ? ['--dry and --force together'] : [];
+            }
+        }
+    }
+    for ($a in [['push', 'origin'], ['push', 'x'], ['--dry', 'push', 'x', '--force']]) {
+        try { Git::parse($a); outln('ok'); } catch (UsageError $e) { outln($e.message().split('\\n\\n')[0]!.replace('\\n', ' | ')); }
+    }";
+    assert_eq!(run(git), "ok\nno remote x\n--dry and --force together | no remote x\n");
+    assert!(rejected("command A { string @a; implement IFrom<string> { static Self from(string $t) { return A::parse([]); } } }").contains("only implements `IValidated`"));
+    assert!(rejected("command A { string @a; implement IValidated { string validate() { return ''; } } }").contains("must be `list<string> validate()`"));
+    assert!(rejected("command A { string @a; implement IValidated; }").contains("has no method `validate`"));
 }

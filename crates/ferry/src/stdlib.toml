@@ -82,6 +82,13 @@ group = "Types"
 
 [[modules.items.members]]
 kind = "method"
+name = "into"
+code = "the type into(type)"
+text = "Makes a value of that type from this one, through the type's `from` *(i.e. `'5m'.into(Duration)` is `Duration::from('5m')`)*. The type must implement `IFrom` of this value's type, which the checker checks. See [classes](https://github.com/Folgue02/lakescript/blob/master/ideas/language/classes.md)"
+group = "Types"
+
+[[modules.items.members]]
+kind = "method"
 name = "typeName"
 code = "string typeName()"
 text = "The name of the value's type, for messages *(i.e. `5.typeName()` is `'number'`, `[1].typeName()` is `'list'`)*"
@@ -3755,7 +3762,7 @@ short = "time"
 path = "std/time"
 title = "std/time"
 text = "The current time, and dates: reading them, writing them in any format, and in any time zone. `use std/time;`, then `time::now()` or `time::date()`.\n\n```\nuse std/time;\nuse std/time/zone;\n\nconst $start = time::now();                       // milliseconds, to time code\n\nconst $d = time::date();                          // now, in the local zone\noutln($d.format('yyyy-MM-dd HH:mm'));             // 2026-11-22 00:41\noutln($d.format());                               // 2026-11-22T00:41:07+01:00\noutln(f\"{$d.day}/{$d.month}/{$d.year}, day {$d.weekday} of the week\");\n\nconst $p = time::parse('22/11/2026', 'dd/MM/yyyy');\noutln($p.format('EEEE d MMMM'));                  // Sunday 22 November\nconst $api = time::parse('2026-11-22T10:00:00Z'); // ISO 8601, without a format\noutln($api.inZone(zone::named('America/Lima')).format('HH:mm VV'));   // 05:00 America/Lima\nif ($api < $d) { ... }\n```"
-notes = "## Formats\n\nThe letters of Java's `DateTimeFormatter`, the most used ones:\n\n| Letters | Gives | Example |\n|---------|-------|---------|\n| `yyyy` | The year | `2026` |\n| `yy` | The year, in two digits | `26` |\n| `M`, `MM` | The month, as a number, without and with a zero | `1`, `01` |\n| `MMM`, `MMMM` | The name of the month, short and full | `Nov`, `November` |\n| `d`, `dd` | The day of the month | `5`, `05` |\n| `EEE`, `EEEE` | The name of the day of the week, short and full | `Sun`, `Sunday` |\n| `H`, `HH` | The hour, from 0 to 23 | `7`, `07` |\n| `h`, `hh` | The hour, from 1 to 12 | `7`, `07` |\n| `a` | AM or PM | `PM` |\n| `m`, `mm` | The minute | `4`, `04` |\n| `s`, `ss` | The second | `9`, `09` |\n| `S`, `SS`, `SSS` | The fraction of the second, in that many digits | `123` |\n| `Z` | The offset | `+0100` |\n| `XXX` | The offset, or `Z` for UTC | `+01:00`, `Z` |\n| `xxx` | The offset, with `+00:00` for UTC | `+01:00` |\n| `z` | The abbreviation of the zone, only to write it | `CET` |\n| `VV` | The name of the zone | `Europe/Madrid` |\n| `'...'` | Text as it is. `''` is a quote | `'at' HH:mm` gives `at 10:00` |\n\n- Other characters, like `-`, `/`, `:`, spaces and `T`... are written as they are, except letters: every letter is reserved, like in Java, so text goes between quotes *(i.e. `yyyy-MM-dd'T'HH:mm`)*. A letter that isn't in the table throws a `ValueError`.\n- Names of months and days are in English. Reading them ignores case.\n- `z` can't be read: abbreviations mean different zones in different places *(i.e. `CST`)*. `VV` or an offset can."
+notes = "## Timing code\n\n- `measure()` and the `Stopwatch` use a clock that only moves forward *(like Rust's `Instant` and Java's `System.nanoTime()`)*, so changing the system clock doesn't change the result, as it can with `time::now() - $start`.\n- `Stopwatch` has one method, `elapsed()`, the `Duration` since it started *(i.e. `const $t = time::stopwatch(); work(); outln(f\"took {$t.elapsed()}\");`)*.\n- What the function of `measure()` returns is left out: a script that needs it keeps it in a variable outside, or uses a stopwatch.\n\n## Formats\n\nThe letters of Java's `DateTimeFormatter`, the most used ones:\n\n| Letters | Gives | Example |\n|---------|-------|---------|\n| `yyyy` | The year | `2026` |\n| `yy` | The year, in two digits | `26` |\n| `M`, `MM` | The month, as a number, without and with a zero | `1`, `01` |\n| `MMM`, `MMMM` | The name of the month, short and full | `Nov`, `November` |\n| `d`, `dd` | The day of the month | `5`, `05` |\n| `EEE`, `EEEE` | The name of the day of the week, short and full | `Sun`, `Sunday` |\n| `H`, `HH` | The hour, from 0 to 23 | `7`, `07` |\n| `h`, `hh` | The hour, from 1 to 12 | `7`, `07` |\n| `a` | AM or PM | `PM` |\n| `m`, `mm` | The minute | `4`, `04` |\n| `s`, `ss` | The second | `9`, `09` |\n| `S`, `SS`, `SSS` | The fraction of the second, in that many digits | `123` |\n| `Z` | The offset | `+0100` |\n| `XXX` | The offset, or `Z` for UTC | `+01:00`, `Z` |\n| `xxx` | The offset, with `+00:00` for UTC | `+01:00` |\n| `z` | The abbreviation of the zone, only to write it | `CET` |\n| `VV` | The name of the zone | `Europe/Madrid` |\n| `'...'` | Text as it is. `''` is a quote | `'at' HH:mm` gives `at 10:00` |\n\n- Other characters, like `-`, `/`, `:`, spaces and `T`... are written as they are, except letters: every letter is reserved, like in Java, so text goes between quotes *(i.e. `yyyy-MM-dd'T'HH:mm`)*. A letter that isn't in the table throws a `ValueError`.\n- Names of months and days are in English. Reading them ignores case.\n- `z` can't be read: abbreviations mean different zones in different places *(i.e. `CST`)*. `VV` or an offset can."
 
 [[modules.groups]]
 name = "Functions"
@@ -3769,7 +3776,21 @@ text = "`use std/time/zone;`. A zone is a class of its own, `Zone`, like Java's 
 kind = "function"
 name = "now"
 code = "number now()"
-text = "Milliseconds since 1970-01-01 00:00 UTC, like Java's `System.currentTimeMillis()` *(i.e. `const $start = time::now(); ... outln(f\"took {time::now() - $start} ms\");`)*. It follows the system clock, so it can jump if the clock is changed"
+text = "Milliseconds since 1970-01-01 00:00 UTC, like Java's `System.currentTimeMillis()`. It follows the system clock, so it can jump if the clock is changed: to time code there's `measure()`"
+group = "Functions"
+
+[[modules.items]]
+kind = "function"
+name = "measure"
+code = "Duration measure(() -> any $fn)"
+text = "Runs the function and gives how long it took *(i.e. `outln(time::measure(() { build(); }))` prints `1.25s`)*"
+group = "Functions"
+
+[[modules.items]]
+kind = "function"
+name = "stopwatch"
+code = "Stopwatch stopwatch()"
+text = "One that starts now, for code that isn't easy to wrap in a function"
 group = "Functions"
 
 [[modules.items]]
@@ -3797,7 +3818,7 @@ group = "Functions"
 kind = "class"
 name = "Date"
 code = "class Date"
-text = "A date and time, in a zone. From `date()`, `of()` or `parse()`. Like Java's `ZonedDateTime`.\n\n\n\n- `==` and `<` compare the instants, through `IEquals` and `IOrdered`, so dates in different zones compare right, and lists of dates can be sorted. Like Python, and like Java's `isEqual` and `isBefore`.\n- Dates are values that don't change: `inZone()` gives a new one."
+text = "A date and time, in a zone. From `date()`, `of()` or `parse()`. Like Java's `ZonedDateTime`.\n\n\n\n- `==` and `<` compare the instants, through `IEquals` and `IOrdered`, so dates in different zones compare right, and lists of dates can be sorted. Like Python, and like Java's `isEqual` and `isBefore`.\n- Dates are values that don't change: `inZone()` gives a new one.\n- A date prints as `format()` writes it, ISO 8601 *(i.e. `2026-11-22T00:41:07+01:00`)*, through `IPrintable`.\n- `plus()`, `minus()`, and `+` and `-` with a `Duration`: see Durations."
 
 [[modules.items.members]]
 kind = "field"
@@ -3870,6 +3891,30 @@ kind = "method"
 name = "inZone"
 code = "Date inZone(Zone $zone)"
 text = "The same instant in another zone *(i.e. `$d.inZone(zone::utc())`)*. Not `in`, which is a keyword"
+
+[[modules.items.members]]
+kind = "method"
+name = "plus"
+code = "Date plus(number $years = 0, number $months = 0, number $weeks = 0, number $days = 0, number $hours = 0, number $minutes = 0, number $seconds = 0, number $millis = 0)"
+text = "The date that many of each part later, given by name *(i.e. `$d.plus(days: 3)`)*. Years, months, weeks and days follow the calendar *(see Durations)*"
+
+[[modules.items.members]]
+kind = "method"
+name = "minus"
+code = "Date minus(number $years = 0, number $months = 0, number $weeks = 0, number $days = 0, number $hours = 0, number $minutes = 0, number $seconds = 0, number $millis = 0)"
+text = "The same parts, earlier"
+
+[[modules.items]]
+kind = "class"
+name = "Durations"
+code = "class Durations"
+text = "`Duration` is an exact length of time, like Java's `Duration`: milliseconds, which can have a fraction. It's in `std/time` also without dates *(the `dates` feature)*, like `measure()` and `stopwatch()`.\n\n```\nuse std/time;\n\nconst $took = time::measure(() { build(); });\noutln($took);                                     // 1.25s\noutln($took.millis());                            // 1250\n\nconst $d = time::of(2026, 1, 31);\noutln($d.plus(months: 1).format('yyyy-MM-dd'));   // 2026-02-28\nconst $later = $d + time::Duration::of(hours: 36);\noutln($later - $d);                               // 1d12h\noutln(($later - $d).hours());                     // 36\nconst $t = '1h30m'.into(time::Duration);\n```\n\n| Static method | Returns | Description |\n|---------------|---------|-------------|\n| `of(number $days = 0, number $hours = 0, number $minutes = 0, number $seconds = 0, number $millis = 0)` | `Duration` | The sum of those parts, given by name *(i.e. `Duration::of(minutes: 5)`)* |\n| `from(string $text)` | `Duration` | From `IFrom<string>`: numbers with a unit, `d`, `h`, `m`, `s` or `ms`, one after the other *(i.e. `'1h30m'`, `'90s'`, `'1.5h'`, `'250ms'`, `'-5m'`)*. Throws a `ValueError` for any other text. So `'5m'.into(time::Duration)` works, and a command can have a `time::Duration` field |\n\n\n- It prints like `from()` reads it, through `IPrintable`: days, hours and minutes, then seconds with up to 3 decimals, and milliseconds when it's less than a second *(i.e. `1d12h`, `1h30m`, `1m5.5s`, `250ms`, `0s`, `-5m`)*.\n- `+` and `-` with another `Duration`, `*` and `/` with a number, `-$d`, `==`, `<` and sorting, through the operator interfaces.\n- A day in a `Duration` is always 24 hours.\n\n### Dates and durations\n\n`Date` has `plus()` and `minus()` *(see [Date](https://github.com/Folgue02/lakescript/blob/master/ideas/stdlib/#date))*.\n\n- `$d + $duration` and `$d - $duration` give a `Date`, and `$b - $a` gives the `Duration` between them, through `IAdd` and `ISub`.\n- In `plus()` and `minus()`, years, months, weeks and days follow the calendar, in the date's zone: the clock time stays the same, so a day across a change of the clocks is 23 or 25 hours. A day that the month doesn't have is its last day *(i.e. January 31 plus a month is February 28)*. Hours and smaller parts are exact. Like `jiff` and Java's `ZonedDateTime.plus`.\n- `$d + Duration::of(days: 1)` is always 24 hours later, since a `Duration` is exact. `plus(days: 1)` is the next day at the same time."
+
+[[modules.items.members]]
+kind = "method"
+name = "millis"
+code = "number millis()`, `seconds()`, `minutes()`, `hours()`, `days()"
+text = "The whole length in that unit, with a fraction *(i.e. 90 minutes is `1.5` hours)*"
 
 [[modules.items]]
 kind = "function"

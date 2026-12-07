@@ -403,6 +403,8 @@ impl<'a> Interpreter<'a> {
         span: Span,
     ) -> Exec<Value> {
         let args = bind_named(&native.name, &native.params, positional, named, span)?;
+        // What's printed uses the texts of `IPrintable` objects
+        let _printed = if matches!(native.name.as_str(), "outln" | "out" | "errln" | "err") { Some(self.printable(&args, span)?) } else { None };
         let mut context = self.context();
         let result = (native.func)(&mut context, args);
         let exit = context.exit;
@@ -895,7 +897,10 @@ impl<'a> Interpreter<'a> {
                     self.frames[fi].ip = ip;
                     self.op_map(n)?
                 }
-                Op::Interpolate(n) => self.op_interpolate(n),
+                Op::Interpolate(n) => {
+                    self.frames[fi].ip = ip;
+                    self.op_interpolate(n, span!())?
+                }
                 Op::QuoteArgument => self.op_quote_argument(span!())?,
                 Op::Command(n) => self.op_command(n, span!())?,
                 Op::TypeValue(t) => {
@@ -1279,8 +1284,9 @@ impl<'a> Interpreter<'a> {
     // loop lets the compiler keep the common instructions fast ----
 
     #[inline(never)]
-    fn op_interpolate(&mut self, n: u32) {
+    fn op_interpolate(&mut self, n: u32, span: Span) -> Exec<()> {
         let parts = self.stack.split_off(self.stack.len() - n as usize);
+        let _printed = self.printable(&parts, span)?;
         let mut text = String::new();
         for part in parts {
             match part {
@@ -1294,6 +1300,69 @@ impl<'a> Interpreter<'a> {
             }
         }
         self.stack.push(Value::string(&text));
+        Ok(())
+    }
+
+    /// Calls `toString()` on the objects in `values` whose class implements
+    /// `IPrintable`, also inside lists, maps and other objects, so writing
+    /// them with `{}` uses their texts until what it returns is dropped.
+    pub(crate) fn printable(&mut self, values: &[Value], span: Span) -> Exec<crate::value::Printed> {
+        let mut printed = crate::value::Printed::default();
+        if crate::value::Printed::any() {
+            let mut seen = std::collections::HashSet::new();
+            for value in values {
+                self.note_printable(value, &mut printed, &mut seen, span)?;
+            }
+        }
+        Ok(printed)
+    }
+
+    fn note_printable(&mut self, value: &Value, printed: &mut crate::value::Printed, seen: &mut std::collections::HashSet<usize>, span: Span) -> Exec<()> {
+        match value {
+            Value::Object(o) => {
+                let at = Rc::as_ptr(o) as usize;
+                if !seen.insert(at) || crate::value::Printed::has(at) {
+                    return Ok(());
+                }
+                if let Some(Some(method)) = o.class.operators.get(crate::operators::PRINTABLE).cloned() {
+                    let text = match self.call(&method, vec![value.clone()], Vec::new(), span)? {
+                        Value::Str(s) => s,
+                        other => Rc::from(other.to_string()),
+                    };
+                    printed.note(at, text);
+                    return Ok(());
+                }
+                let fields = o.fields.borrow().clone();
+                for field in &fields {
+                    self.note_printable(field, printed, seen, span)?;
+                }
+            }
+            Value::List(items) => {
+                if !seen.insert(Rc::as_ptr(items) as usize) {
+                    return Ok(());
+                }
+                let items = items.borrow().clone();
+                for item in &items {
+                    self.note_printable(item, printed, seen, span)?;
+                }
+            }
+            Value::Map(entries) => {
+                if !seen.insert(Rc::as_ptr(entries) as usize) {
+                    return Ok(());
+                }
+                let values: Vec<Value> = entries.borrow().values().cloned().collect();
+                for item in &values {
+                    self.note_printable(item, printed, seen, span)?;
+                }
+            }
+            Value::Result(r) => {
+                if let crate::value::ResultValue::Ok(v) = &**r {
+                    self.note_printable(v, printed, seen, span)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     #[inline(never)]
@@ -1812,8 +1881,9 @@ impl Interpreter<'_> {
         let mut enums = Vec::new();
         for _ in 0..info.command.as_ref().map(|c| c.enums).unwrap_or(0) {
             match self.pop() {
-                Value::Class(c) if c.is_enum => enums.push(c),
-                other => return error(format!("the fields of a command can be strings, numbers, bools or enums, not {}", describe(&other)), span),
+                // An enum, or a class read from the text by its `from` *(IFrom<string>)*
+                Value::Class(c) if c.is_enum || c.statics.borrow().contains_key("from") => enums.push(c),
+                other => return error(format!("the fields of a command can be strings, numbers, bools, enums or classes that implement `IFrom<string>`, not {}", describe(&other)), span),
             }
         }
         enums.reverse();
@@ -1891,13 +1961,16 @@ impl Interpreter<'_> {
             static_table.insert(name.clone(), StaticSlot { value: Value::Function(f), constant: true });
         }
         // The methods of the operator interfaces it implements, by their place
-        let operators = crate::operators::INTERFACES
+        let operators: Vec<Option<Rc<Function>>> = crate::operators::INTERFACES
             .iter()
             .map(|(name, method, _)| {
                 let builtin = self.host.builtin_interface(name)?;
                 interfaces.iter().any(|i| Rc::ptr_eq(i, &builtin)).then(|| table.get(*method).cloned()).flatten()
             })
             .collect();
+        if operators.get(crate::operators::PRINTABLE).is_some_and(|m: &Option<Rc<Function>>| m.is_some()) {
+            crate::value::Printed::exists();
+        }
         let class = Rc::new(Class {
             name: info.name.clone(),
             interface: info.interface,
@@ -2119,6 +2192,13 @@ impl Interpreter<'_> {
             return error_as(exceptions::TYPE_ERROR, format!("`{symbol}` needs an object here, not a {}", object.type_label()), span);
         };
         let found = crate::operators::index(interface).and_then(|i| o.class.operators.get(i).cloned().flatten());
+        // Every enum is ordered by position, and moves with `+` and `-`
+        if found.is_none()
+            && o.enum_name.is_some()
+            && let Some(value) = enum_operator(o, method, symbol, &args, span)?
+        {
+            return Ok(value);
+        }
         let Some(function) = found else {
             let message = format!("`{}` has no `{symbol}`: implement `{interface}` to give it one", o.class.name);
             return error_as(exceptions::TYPE_ERROR, message, span);
@@ -2246,7 +2326,35 @@ impl Interpreter<'_> {
     }
 }
 
-/// `values()`, `from()` and `fromIgnoreCase()`, which every enum has.
+/// The position of an enum's value in `values()`.
+pub(crate) fn ordinal(o: &Rc<crate::value::Object>) -> usize {
+    o.class.values.borrow().iter().position(|v| matches!(v, Value::Object(x) if Rc::ptr_eq(x, o))).unwrap_or(0)
+}
+
+/// What an enum's value does without the interfaces: `compare` by position,
+/// and `add` and `sub` of a number, which wrap around past the ends *(see
+/// Enums in ideas/language/classes.md)*. `None` for the other operators.
+fn enum_operator(o: &Rc<crate::value::Object>, method: &str, symbol: &str, args: &[Value], span: Span) -> Exec<Option<Value>> {
+    let at = ordinal(o) as i64;
+    match (method, args.first()) {
+        ("compare", Some(Value::Object(other))) if other.enum_name.is_some() && Rc::ptr_eq(&other.class, &o.class) => Ok(Some(Value::Int(at - ordinal(other) as i64))),
+        ("compare", Some(other)) => error_as(exceptions::TYPE_ERROR, format!("`{symbol}` compares a `{}` with another value of `{}`, not {}", o.class.name, o.class.name, describe(other)), span),
+        ("add" | "sub", Some(n)) => {
+            let steps = match n.as_f64() {
+                Some(f) if f.fract() == 0.0 => f as i64,
+                Some(f) => return error_as(exceptions::VALUE_ERROR, format!("`{symbol}` on an enum moves a whole number of positions, not {}", crate::value::format_number(f)), span),
+                None => return error_as(exceptions::TYPE_ERROR, format!("`{symbol}` on an enum takes a number of positions to move, not {}", describe(n)), span),
+            };
+            let values = o.class.values.borrow();
+            let count = values.len() as i64;
+            let to = if method == "add" { at + steps } else { at - steps };
+            Ok(Some(values[to.rem_euclid(count) as usize].clone()))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `values()`, `from()`, `fromIgnoreCase()` and `fromOrdinal()`, which every enum has.
 fn enum_statics(class: &Rc<Class>) {
     use crate::value::NativeFunction;
     let weak = Rc::downgrade(class);
@@ -2257,6 +2365,17 @@ fn enum_statics(class: &Rc<Class>) {
     };
     let w = weak.clone();
     add("values", &[], Box::new(move |_, _| Ok(Value::list(w.upgrade().map(|c| c.values.borrow().clone()).unwrap_or_default()))));
+    let w = weak.clone();
+    add("fromOrdinal", &["ordinal"], Box::new(move |_, args| {
+        let Some(class) = w.upgrade() else { return Ok(Value::Null) };
+        let values = class.values.borrow();
+        let last = values.len().saturating_sub(1);
+        match args.first().and_then(|n| n.as_f64()) {
+            Some(n) if n.fract() == 0.0 && n >= 0.0 && (n as usize) < values.len() => Ok(values[n as usize].clone()),
+            Some(n) => Err(NativeError::new(exceptions::VALUE_ERROR, format!("`{}` has no value at {}: its ordinals go from 0 to {last}", class.name, crate::value::format_number(n)))),
+            None => Err(NativeError::new(exceptions::TYPE_ERROR, format!("`{}::fromOrdinal` takes a number", class.name))),
+        }
+    }));
     for ignore_case in [false, true] {
         let w = weak.clone();
         let name = if ignore_case { "fromIgnoreCase" } else { "from" };

@@ -1,0 +1,51 @@
+// `IFrom<T>`: a class that can be made from another value, with a static
+// `from` in its `implement` block. A class can implement it for several
+// types, and `Class::from()` picks the version by the argument.
+// `.into(Class)`, which every value has, is the same from the other side.
+
+class Color {
+    pub number @r;
+    pub number @g;
+    pub number @b;
+
+    // From text like '#ff8800'
+    implement IFrom<string> {
+        static Self from(string $hex) {
+            if ($hex.length() != 7 || !$hex.startsWith('#')) {
+                throw ValueError(f"not a color: '{$hex}'");
+            }
+            const $part = $i -> ('0x' + $hex[$i..$i + 2]).toNumber();
+            return Color($part(1), $part(3), $part(5));
+        }
+    }
+
+    // From a gray level, 0 to 255
+    implement IFrom<number> {
+        static Self from(number $gray) = Color($gray, $gray, $gray);
+    }
+
+    pub string hex() = '#' + [@r, @g, @b].map($n -> $n.toString(16).padStart(2, '0')).join('');
+}
+
+const $orange = Color::from('#ff8800');
+outln([$orange.r, $orange.g, $orange.b]);
+outln(Color::from(128).hex());
+
+// The same with `.into()`: the checker knows it gives a Color
+outln('#336699'.into(Color).hex());
+outln(255.into(Color).hex());
+
+// On a value that can be `null`, `?.into()` gives `null` for it
+const list<?string> $saved = ['#000000', null];
+outln($saved.map($s -> $s?.into(Color)?.hex()));
+
+// `from` throws when the text isn't one
+try {
+    'orange'.into(Color);
+} catch (ValueError $e) {
+    outln($e.message());
+}
+
+// It's an `IFrom` like it's any interface it implements, but `IFrom::from()`
+// has no code of its own: `from` is called on the class
+outln(Color::from('#ffffff').is(IFrom));

@@ -32,16 +32,19 @@ class Money {
         number compare(Self $other) = @cents - $other.cents;
     }
 
-    pub string show() = f"{(@cents / 100).round(2)} {@currency}";
+    // How it prints, in `outln`, f-strings and lists
+    implement IPrintable {
+        string toString() = f"{(@cents / 100).round(2)} {@currency}";
+    }
 }
 
 const $price = Money(1250);
 const $total = $price + Money(399);
-outln($total.show());
-outln(($price * 3).show());
+outln($total);
+outln(f"three: {$price * 3}");
 outln([$price == Money(1250), $price != Money(1250), $price.same?(Money(1250))]);
 outln([$price < $total, $total >= Money(5000)]);
-outln([Money(500), Money(100), Money(300)].sorted().map(($m) -> $m.show()));
+outln([Money(500), Money(100), Money(300)].sorted());
 
 // `[]` and `-in` come from `IIndex<K, V>` and `IContains<T>`, and `-$x` from `INeg<O>`
 class Playlist {

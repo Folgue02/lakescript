@@ -94,6 +94,8 @@ paths::load();
 outln(paths::$defaultPath);
 ```
 
+A `pub` class of the module is reached the same way, and so are its static members, after a second `::` *(i.e. `time::Duration::of(minutes: 5)`, `'5m'.into(time::Duration)`, and `time::Duration @timeout;` as the type of a field)*. Phase 13: before, a static member needed the class imported by name.
+
 ## Importing specific things
 
 `::` after the path imports a single thing, which can then be used without the prefix. Several things go between curly braces:

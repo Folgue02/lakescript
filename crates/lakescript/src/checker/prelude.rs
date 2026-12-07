@@ -26,6 +26,9 @@ pub struct ModuleSig {
     pub types: HashMap<String, Ty>,
     /// Where its functions (`name`) and constants (`$name`) are declared, for editors.
     pub places: HashMap<String, super::names::Place>,
+    /// The descriptions of the functions of a module written in Rust, for
+    /// hover, from the tables of `ideas/stdlib` *(the `///` lines of `prelude.txt`)*.
+    pub docs: HashMap<String, String>,
 }
 
 /// A part of `prelude.txt`: the methods of a type or the functions of a
@@ -35,6 +38,8 @@ struct Section<T> {
     /// What's after `type ` or `module ` in its first line.
     header: &'static str,
     body: String,
+    /// The `///` line before each signature, by its name *(i.e. `upper`, `$pi`)*.
+    docs: HashMap<String, String>,
     parsed: std::cell::OnceCell<T>,
 }
 
@@ -59,27 +64,38 @@ impl Prelude {
     /// Splits `prelude.txt` into its parts, without reading them yet.
     fn load() -> Prelude {
         let mut prelude = Prelude { types: HashMap::new(), modules: HashMap::new() };
-        let mut sections: Vec<(&'static str, String)> = Vec::new();
+        let mut sections: Vec<(&'static str, String, HashMap<String, String>)> = Vec::new();
+        let mut doc: Option<&str> = None;
         for line in TEXT.lines() {
             if line.starts_with('#') || line.trim().is_empty() {
                 continue;
             }
-            if line.starts_with("type ") || line.starts_with("module ") {
-                sections.push((line, String::new()));
-            } else if let Some((_, body)) = sections.last_mut() {
+            if let Some(text) = line.strip_prefix("/// ") {
+                doc = Some(text);
+            } else if line.starts_with("type ") || line.starts_with("module ") {
+                sections.push((line, String::new(), HashMap::new()));
+            } else if let Some((_, body, docs)) = sections.last_mut() {
                 body.push_str(line);
                 body.push('\n');
+                if let Some(text) = doc.take() {
+                    docs.insert(signature_name(line).to_string(), text.to_string());
+                }
             }
         }
-        for (header, body) in sections {
+        for (header, body, docs) in sections {
             if let Some(rest) = header.strip_prefix("type ") {
                 let name = rest.split('<').next().unwrap_or(rest).to_string();
-                prelude.types.insert(name, Section { header: rest, body, parsed: Default::default() });
+                prelude.types.insert(name, Section { header: rest, body, docs, parsed: Default::default() });
             } else if let Some(path) = header.strip_prefix("module ") {
-                prelude.modules.insert(path.to_string(), Section { header: path, body, parsed: Default::default() });
+                prelude.modules.insert(path.to_string(), Section { header: path, body, docs, parsed: Default::default() });
             }
         }
         prelude
+    }
+
+    /// The description of a method of a built-in type *(i.e. `upper` of `string`)*.
+    pub fn method_doc(&self, ty: &str, name: &str) -> Option<&str> {
+        self.types.get(ty)?.docs.get(name).map(String::as_str)
     }
 
     /// The methods of a built-in type *(i.e. `string`, `list`, `any`, `exception`)*.
@@ -106,7 +122,7 @@ impl Prelude {
     pub fn module(&self, path: &str) -> Option<&ModuleSig> {
         let section = self.modules.get(path)?;
         Some(section.parsed.get_or_init(|| {
-            let mut module = ModuleSig { path: section.header.to_string(), ..Default::default() };
+            let mut module = ModuleSig { path: section.header.to_string(), docs: section.docs.clone(), ..Default::default() };
             for sig in signatures(&section.body) {
                 match sig {
                     Signature::Function(decl) => {
@@ -120,6 +136,12 @@ impl Prelude {
             module
         }))
     }
+}
+
+/// The name in a line of `prelude.txt`: before its `(`, or a constant's `$name`.
+fn signature_name(line: &str) -> &str {
+    let head = line.split('(').next().unwrap_or(line).trim_end_matches(';').trim();
+    head.rsplit(' ').next().unwrap_or(head)
 }
 
 fn signatures(body: &str) -> Vec<Signature> {

@@ -1,11 +1,21 @@
 #!/usr/bin/lks
-// `std/time`: the current time in milliseconds, to time a piece of code.
+// `std/time`: timing code. `time::measure()` runs a function and gives how
+// long it took, and a stopwatch is for code that isn't easy to wrap in one.
+// Both give a `time::Duration`, on a clock that only moves forward.
 use std/time;
 
-const $start = time::now();
 let $total = 0;
-for ($i in 1..100000) $total += $i;
-const $took = time::now() - $start;
-
+const $took = time::measure(() {
+    for ($i in 1..100000) $total += $i;
+});
 outln($total);
-outln(if ($took >= 0) 'timed it' else 'the clock went back');
+outln($took < time::Duration::of(seconds: 30) ? 'timed it' : 'that was slow');
+
+const $watch = time::stopwatch();
+const $squares = (1..1000).map($n -> $n * $n);
+outln(f"{$squares.length()} squares");
+outln($watch.elapsed() >= time::Duration::of() ? 'and timed them' : 'the clock went back');
+
+// Durations are read and printed like `1h30m`, and add up
+const $break = '1h30m'.into(time::Duration);
+outln([$break, $break * 2, $break + time::Duration::of(minutes: 45), $break.minutes()]);

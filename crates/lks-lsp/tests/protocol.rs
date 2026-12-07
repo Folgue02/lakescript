@@ -601,31 +601,31 @@ fn a_file_its_own_modules_use_is_checked_as_a_module() {
     server.stop();
 }
 
-/// `implements` in a class's signature, in the editor: no errors, hover and
+/// `implement ITagged;` in a class, in the editor: no errors, hover and
 /// definitions on its interfaces, and completion of them and of their methods.
 #[test]
-fn interfaces_named_in_the_signature() {
-    let dir = temp("implements");
+fn interfaces_implemented_without_a_block() {
+    let dir = temp("implement");
     let script = dir.join("main.lks");
-    let text = "/// Has a tag\ninterface ITagged {\n    string tag() = 'untitled';\n}\ninterface IArchived {}\nclass Note implements ITagged, IArchived {\n    pub string @text;\n}\noutln(Note('a').tag());\n";
+    let text = "/// Has a tag\ninterface ITagged {\n    string tag() = 'untitled';\n}\ninterface IArchived {}\nclass Note {\n    pub string @text;\n    implement ITagged;\n    implement IArchived;\n}\noutln(Note('a').tag());\n";
     let mut server = Server::start();
     server.open(&script, text);
     assert_eq!(server.diagnostics_for(&script), Vec::<Value>::new());
-    let hover = server.at("textDocument/hover", &script, 5, 25);
+    let hover = server.at("textDocument/hover", &script, 7, 16);
     assert_eq!(hover["contents"]["value"], "```lakescript\ninterface ITagged\n```\n\nHas a tag", "{hover}");
-    let found = server.at("textDocument/definition", &script, 5, 34);
+    let found = server.at("textDocument/definition", &script, 8, 16);
     assert_eq!(found["range"]["start"], json!({ "line": 4, "character": 10 }), "{found}");
     // The interface's methods are the object's
     let typing = text.replace("outln(Note('a').tag());", "outln(Note('a').);");
     server.change(&script, &typing, 2);
     server.diagnostics_for(&script);
-    let found = server.at("textDocument/completion", &script, 8, 16);
+    let found = server.at("textDocument/completion", &script, 10, 16);
     assert!(labels(&found).contains(&"tag".to_string()), "{found}");
     // While it's typed, the interfaces are completed
-    let typing = text.replace("class Note implements ITagged, IArchived {", "class Note implements ITa");
+    let typing = text.replace("    implement ITagged;", "    implement ITa");
     server.change(&script, &typing, 3);
     server.diagnostics_for(&script);
-    let found = server.at("textDocument/completion", &script, 5, 25);
+    let found = server.at("textDocument/completion", &script, 7, 17);
     assert!(labels(&found).contains(&"ITagged".to_string()), "{found}");
     server.stop();
 }
@@ -649,5 +649,79 @@ fn unimplemented_in_the_editor() {
     server.change(&script, "try { outln(1); } catch (NotImp\n", 3);
     server.diagnostics_for(&script);
     assert!(labels(&server.at("textDocument/completion", &script, 0, 31)).contains(&"NotImplemented".to_string()));
+    server.stop();
+}
+
+/// Completion in the `{...}` of an f-string, also before its `}` is typed,
+/// since editors don't close it inside a string.
+#[test]
+fn completion_inside_f_strings() {
+    let dir = temp("fstrings");
+    let script = dir.join("main.lks");
+    let mut server = Server::start();
+    for (text, column) in [
+        ("const $name = 'a';\noutln(f\"hi {$name.}\");\n", 18),
+        ("const $name = 'a';\noutln(f\"hi {$name.\");\n", 18),
+        ("const $name = 'a';\noutln(f\"hi {$name.up\");\n", 20),
+        ("const $name = 'a';\noutln(f\"{'}'} {{ hi {$name.\");\n", 27),
+    ] {
+        server.open(&script, text);
+        let found = server.at("textDocument/completion", &script, 1, column);
+        assert!(labels(&found).contains(&"upper".to_string()), "{text}: {found}");
+    }
+    server.change(&script, "const $name = 'a';\noutln(f\"hi {$\");\n", 10);
+    let found = server.at("textDocument/completion", &script, 1, 13);
+    assert_eq!(labels(&found), ["$name"]);
+    server.stop();
+}
+
+/// Completion of what a `use` line imports, after `::` and in its `{...}`.
+#[test]
+fn completion_of_what_a_use_line_imports() {
+    let dir = temp("use-items");
+    let script = dir.join("main.lks");
+    std::fs::write(dir.join("tools.lks"), "pub string shout(string $s) = $s.upper();\npub const number $LOUD = 3;\nstring hidden() = '';\n").unwrap();
+    let mut server = Server::start();
+    let cases = [
+        ("use tools::sh\n", 13, vec!["$LOUD", "shout"]),
+        ("use tools::{sh\n", 14, vec!["$LOUD", "shout"]),
+        // The ones already listed aren't offered again
+        ("use tools::{shout, \n", 19, vec!["$LOUD"]),
+        ("use tools::{shout as s, $L}\noutln(1);\n", 26, vec!["$LOUD"]),
+    ];
+    for (text, column, expected) in cases {
+        server.open(&script, text);
+        let found = server.at("textDocument/completion", &script, 0, column);
+        assert_eq!(labels(&found), expected, "{text}");
+    }
+    // The `$` is replaced with the name
+    let found = server.at("textDocument/completion", &script, 0, 26);
+    assert_eq!(found[0]["textEdit"]["range"]["start"]["character"], 24, "{found}");
+    // And the standard library's
+    server.change(&script, "use std/fs::{re\n", 20);
+    let found = server.at("textDocument/completion", &script, 0, 15);
+    assert!(labels(&found).contains(&"read".to_string()), "{found}");
+    server.stop();
+}
+
+/// A variable used only in a line with a syntax error isn't "never used":
+/// the line is skipped while it's written, but it still uses it.
+#[test]
+fn a_variable_in_a_line_with_a_syntax_error_is_used() {
+    let dir = temp("skipped");
+    let script = dir.join("main.lks");
+    let text = "const $count = <number, number>{};\nfor ($number in [1, 2]) {\n    if ($number in $count)\n        $count[$number]++;\n    else\n        $count[$number] = 0;\n}\nconst $later = 1;\noutln(f\"{$later + }\");\n";
+    let mut server = Server::start();
+    server.open(&script, text);
+    let found = server.diagnostics_for(&script);
+    let messages: Vec<&str> = found.iter().map(|d| d["message"].as_str().unwrap()).collect();
+    assert!(messages.iter().any(|m| m.contains("found `in`")), "{messages:?}");
+    assert!(messages.iter().all(|m| !m.contains("never used")), "{messages:?}");
+    // A variable that's really never used still is
+    server.change(&script, &text.replace("const $later = 1;", "const $later = 1;\nconst $unused = 2;"), 2);
+    let found = server.diagnostics_for(&script);
+    let messages: Vec<&str> = found.iter().map(|d| d["message"].as_str().unwrap()).collect();
+    assert!(messages.iter().any(|m| m.starts_with("`$unused` is never used")), "{messages:?}");
+    assert_eq!(messages.iter().filter(|m| m.contains("never used")).count(), 1, "{messages:?}");
     server.stop();
 }

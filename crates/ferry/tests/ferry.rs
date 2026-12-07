@@ -134,8 +134,8 @@ fn a_new_project_runs() {
     assert!(front.starts_with("# me/lib\n") && front.contains("ferry doc"), "{front}");
     w.ok(&lib, &["doc"]);
     assert!(std::fs::read_to_string(lib.join(".ferry/doc/index.html")).unwrap().contains("What lib is for"));
-    // An application gets neither
-    assert!(!project.join("tests").exists() && !project.join("src/some_user/my_tool/module.md").exists());
+    // An application gets a place for its tests too, but no front page
+    assert!(project.join("tests").is_dir() && !project.join("src/some_user/my_tool/module.md").exists());
     assert!(w.fails(&work, &["new", "me/lib"]).contains("already exists"));
     assert_eq!(w.ferry(&work, &["new", "me/x", "--nope"]).status.code(), Some(2));
 }
@@ -147,6 +147,8 @@ fn a_new_project_has_no_sample_code() {
     w.ok(&work, &["new", "me/tool"]);
     let project = w.work("tool");
     assert!(project.join("src/me/tool").is_dir());
+    assert!(project.join("resources").is_dir());
+    assert!(project.join("tests").is_dir());
     assert!(!project.join("src/me/tool/greeting.lks").exists());
     assert_eq!(std::fs::read_to_string(project.join("bin/tool.lks")).unwrap(), "");
     assert_eq!(w.ok(&project, &["run"]), "");
@@ -154,6 +156,8 @@ fn a_new_project_has_no_sample_code() {
     w.ok(&work, &["new", "me/lib", "--lib"]);
     assert!(w.work("lib").join("src/me/lib").is_dir());
     assert!(!w.work("lib").join("bin").exists());
+    assert!(!w.work("lib").join("resources").exists());
+    assert!(w.work("lib").join("tests").is_dir());
 }
 
 #[test]
@@ -407,6 +411,15 @@ fn test_runs_the_tests_folder() {
     let out = w.ferry(&dir.join("tests/more"), &["--color", "never", "test", "Twice"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(stderr(&out).contains("tests/math.lks\n          ok testTwice\n    Finished 1 passed, 0 failed"), "{}", stderr(&out));
+
+    // An error thrown in a module shows the module as seen from the project too
+    write(&dir.join("src/me/app/later.lks"), "pub number soon() {\n    throw ValueError('not yet');\n}\n");
+    write(&dir.join("tests/later.lks"), "use me/app/later;\nvoid testSoon() {\n    later::soon();\n}\n");
+    let said = stderr(&w.ferry(&dir, &["--color", "never", "test", "Soon"]));
+    assert!(said.contains("FAIL testSoon\n"), "{said}");
+    assert!(said.contains(" src/me/app/later.lks:2:5"), "{said}");
+    assert!(!said.contains(&dir.display().to_string()) && !said.contains("/private/"), "{said}");
+    std::fs::remove_file(dir.join("tests/later.lks")).unwrap();
 
     // Tests only see what's `pub`, and `ferry check` checks them
     write(&dir.join("tests/hidden.lks"), "use me/app/math;\nvoid testHidden() {\n    assert math::hidden() == 1;\n}\n");
