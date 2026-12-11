@@ -26,7 +26,7 @@ error: $age is a number, can't assign a string
 
 *Phase 13.* Things that aren't wrong but are likely mistakes, or left over. They never stop a script.
 
-- **A variable that's never used**: `let` and `const`, and the variable of a `for`. Assigning to it counts as using it, so only a name that's never mentioned again warns. The variable of a `catch` never warns. *(Chosen while building it.)*
+- **A variable that's never used**: `let` and `const`, and the variable of a `for`. Assigning to it counts as using it, so only a name that's never mentioned again warns. The variable of a `catch` never warns. *(Chosen while building it.)* The warning points at the variable's name alone, not at the whole `let` or loop *(i.e. only `$x` in `for ($x in $list) { ... }`)*: the parser keeps where each declared name is written. Fixed after phase 13.
 - **A parameter that's never used**, in named functions and methods. Not in methods that implement an interface or override a parent's, which must keep their parameters, nor in anonymous functions, whose parameters the caller decides *(i.e. `sort(($a, $b) -> ...)`)*.
 - **A `use` that's never used**: a module whose `name::` never appears, or an imported name that's never written.
 - **Code that never runs**: a statement after one that always leaves *(`return`, `throw`, `break`, `continue`, `yield`, `unimplemented`, `exit()` or a `never` function)*, once for the first one of the block. Functions and classes declared after it don't count, since they're declared before the block runs.

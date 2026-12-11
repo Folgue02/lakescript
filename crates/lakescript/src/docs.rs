@@ -307,7 +307,7 @@ impl Reader {
         let line = outer.span.line;
         match &stmt.kind {
             StmtKind::Function(decl) => Some(Item { code: format!("pub {}", self.signature(decl)), ..blank(ItemKind::Function, &decl.name, line, doc) }),
-            StmtKind::Let { constant: true, name, ty, value } => {
+            StmtKind::Let { constant: true, name, ty, value, .. } => {
                 let ty = ty.as_ref().map(|t| format!("{t} ")).unwrap_or_default();
                 let code = format!("pub const {ty}${name} = {}", self.expr_text(value));
                 Some(Item { code, ..blank(ItemKind::Constant, &format!("${name}"), line, doc) })

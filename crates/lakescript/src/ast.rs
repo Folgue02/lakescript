@@ -228,18 +228,20 @@ pub enum StmtKind {
     /// `parser::parse_recovering`)*, with the variables written in it, so
     /// they aren't "never used" for the checker. It never runs.
     Skipped(Vec<String>),
-    /// `let $x = ...`, `const $x = ...`, `string $x = ...`, `const list<any> $x = ...`
-    Let { constant: bool, name: String, ty: Option<TypeExpr>, value: Expr },
-    /// `let [$first, ...$rest] = ...`
-    LetList { constant: bool, names: Vec<String>, rest: Option<String>, value: Expr },
+    /// `let $x = ...`, `const $x = ...`, `string $x = ...`, `const list<any> $x = ...`.
+    /// `at` is where each variable's name is written, to point at it alone
+    /// *(i.e. in the warning about one never used)*.
+    Let { constant: bool, name: String, ty: Option<TypeExpr>, value: Expr, at: Vec<(String, Span)> },
+    /// `let [$first, ...$rest] = ...`, with `at` as in `Let`.
+    LetList { constant: bool, names: Vec<String>, rest: Option<String>, value: Expr, at: Vec<(String, Span)> },
     Function(FunctionDecl),
     /// `class`, `interface` or `enum`.
     Class(Rc<ClassDecl>),
     If { cond: Expr, then: Box<Stmt>, otherwise: Option<Box<Stmt>> },
     While { cond: Expr, body: Box<Stmt> },
     /// `ty` is the type written before the variable of the element *(i.e.
-    /// `for (IGenerator $g in $list)`)*.
-    For { pattern: ForPattern, ty: Option<TypeExpr>, iterable: Expr, body: Box<Stmt> },
+    /// `for (IGenerator $g in $list)`)*, and `at` is as in `Let`.
+    For { pattern: ForPattern, ty: Option<TypeExpr>, iterable: Expr, body: Box<Stmt>, at: Vec<(String, Span)> },
     Break,
     Continue,
     Return(Option<Expr>),
@@ -688,7 +690,7 @@ impl fmt::Display for Stmt {
         use StmtKind::*;
         match &self.kind {
             Skipped(names) => write!(f, "(skipped {})", names.iter().map(|n| format!("${n}")).collect::<Vec<_>>().join(" ")),
-            Let { constant, name, ty, value } => {
+            Let { constant, name, ty, value, .. } => {
                 let kw = if *constant { "const" } else { "let" };
                 let ty = ty.as_ref().map(|t| format!(" {t}")).unwrap_or_default();
                 write!(f, "({kw}{ty} ${name} {value})")
@@ -699,7 +701,7 @@ impl fmt::Display for Stmt {
                 let ret = decl.ret.as_ref().map(|r| r.to_string()).unwrap_or_default();
                 write!(f, "(fn {ret} {}{generics} ({params}) {})", decl.name, body(&decl.body))
             }
-            LetList { constant, names, rest, value } => {
+            LetList { constant, names, rest, value, .. } => {
                 let kw = if *constant { "const" } else { "let" };
                 write!(f, "({kw} {} {value})", list_pattern(names, rest))
             }

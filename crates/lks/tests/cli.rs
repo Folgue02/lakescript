@@ -298,7 +298,7 @@ fn warnings_only_when_checking() {
     assert!(out.status.success(), "warnings never fail a check");
     let said = stderr(&out);
     assert!(said.starts_with("warning: `fs` is imported but never used\n --> w.lks:1:1"), "{said}");
-    assert!(said.contains("warning: `$unused` is never used. If that's on purpose, call it `$_unused`\n --> w.lks:2:1"), "{said}");
+    assert!(said.contains("warning: `$unused` is never used. If that's on purpose, call it `$_unused`\n --> w.lks:2:7"), "{said}");
     // Not when it runs
     let out = run(&["--color", "never", "w.lks"]);
     assert_eq!((stdout(&out), stderr(&out)), ("ran\n".to_string(), String::new()));

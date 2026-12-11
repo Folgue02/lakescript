@@ -926,7 +926,7 @@ fn check_warns_about_what_is_never_used() {
     for line in [
         "warning: `fs` is imported but never used\n --> src/me/app/m.lks:1:1",
         "warning: the parameter `$n` is never used. If that's on purpose, call it `$_n`\n --> src/me/app/m.lks:2:23",
-        "warning: `$unused` is never used. If that's on purpose, call it `$_unused`\n --> bin/app.lks:3:1",
+        "warning: `$unused` is never used. If that's on purpose, call it `$_unused`\n --> bin/app.lks:3:7",
     ] {
         assert!(said.contains(line), "{line}\n{said}");
     }

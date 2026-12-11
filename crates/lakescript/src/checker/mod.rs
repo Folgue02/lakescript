@@ -1010,7 +1010,7 @@ impl<'a> Checker<'a> {
                 }
             }
             StmtKind::Class(decl) => self.class(decl, span)?,
-            StmtKind::Let { constant, name, ty, value } => {
+            StmtKind::Let { constant, name, ty, value, at } => {
                 let declared = match ty {
                     Some(t) => Some(self.ty(t)?),
                     None => None,
@@ -1030,10 +1030,10 @@ impl<'a> Checker<'a> {
                 };
                 self.declare(name, var_ty, *constant, span)?;
                 if !self.in_pub {
-                    self.track(name, span, false);
+                    self.track(name, name_at(at, name, span), false);
                 }
             }
-            StmtKind::LetList { constant, names, rest, value } => {
+            StmtKind::LetList { constant, names, rest, value, at } => {
                 let value_ty = self.expr(value, None)?;
                 let elem = match self.shallow(&value_ty) {
                     Ty::List(e) => *e,
@@ -1042,11 +1042,11 @@ impl<'a> Checker<'a> {
                 };
                 for n in names {
                     self.declare(n, elem.clone(), *constant, span)?;
-                    self.track(n, span, false);
+                    self.track(n, name_at(at, n, span), false);
                 }
                 if let Some(r) = rest {
                     self.declare(r, Ty::List(Box::new(elem)), *constant, span)?;
-                    self.track(r, span, false);
+                    self.track(r, name_at(at, r, span), false);
                 }
             }
             StmtKind::Function(decl) => self.function(decl, span)?,
@@ -1070,7 +1070,7 @@ impl<'a> Checker<'a> {
                 self.loop_depth -= 1;
                 result?;
             }
-            StmtKind::For { pattern, ty, iterable, body } => {
+            StmtKind::For { pattern, ty, iterable, body, at } => {
                 let it = self.expr(iterable, None)?;
                 let it = self.shallow(&it);
                 let mut vars: Vec<(String, Ty)> = Vec::new();
@@ -1161,7 +1161,7 @@ impl<'a> Checker<'a> {
                 let result = self.scoped(&Vec::new(), |c| {
                     for (name, ty) in vars {
                         c.declare_at(&name, ty, false, iterable.span, span)?;
-                        c.track(&name, span, false);
+                        c.track(&name, name_at(at, &name, span), false);
                     }
                     match &body.kind {
                         StmtKind::Block(stmts) => c.block(stmts),
@@ -3355,4 +3355,10 @@ fn contains_break(stmt: &Stmt) -> bool {
         // A `break` inside an inner loop belongs to that loop
         _ => false,
     }
+}
+
+/// Where a declared variable's name is written, or the whole statement's
+/// `span` for one made by the compiler.
+fn name_at(at: &[(String, Span)], name: &str, span: Span) -> Span {
+    at.iter().find(|(n, _)| n == name).map_or(span, |(_, s)| *s)
 }

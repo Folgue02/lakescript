@@ -98,6 +98,9 @@ struct Parser {
     /// What the current token looks like when it's partly used.
     split_token: Token,
     last_span: Span,
+    /// The variables declared by the statement being read, with where their
+    /// names are: a statement takes its own with `declared_since`.
+    declared: Vec<(String, Span)>,
     /// Where the stack was when parsing started, and how much it may use *(see `guard`)*.
     stack_base: usize,
     stack_budget: usize,
@@ -121,7 +124,7 @@ struct Checkpoint {
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
         let eof = Token { kind: TokenKind::Eof, span: Span::default(), doc: None };
-        Parser { tokens, pos: 0, split: 0, split_token: eof, last_span: Span::default(), stack_base: crate::stack::position(), stack_budget: crate::stack::DEFAULT_BUDGET, in_case_pattern: false, recover: false, errors: Vec::new(), hole: None }
+        Parser { tokens, pos: 0, split: 0, split_token: eof, last_span: Span::default(), declared: Vec::new(), stack_base: crate::stack::position(), stack_budget: crate::stack::DEFAULT_BUDGET, in_case_pattern: false, recover: false, errors: Vec::new(), hole: None }
     }
 
     /// The statements of a whole file.
@@ -354,6 +357,18 @@ impl Parser {
         }
     }
 
+    /// The variable a statement declares, noting where its name is.
+    fn declared_variable(&mut self, context: &str) -> Result<String> {
+        let name = self.expect_variable(context)?;
+        self.declared.push((name.clone(), self.last_span));
+        Ok(name)
+    }
+
+    /// The variables declared since `mark` *(the length of `declared` then)*.
+    fn declared_since(&mut self, mark: usize) -> Vec<(String, Span)> {
+        self.declared.split_off(mark.min(self.declared.len()))
+    }
+
     fn expect_ident(&mut self, context: &str) -> Result<String> {
         match &self.peek().kind {
             TokenKind::Ident(name) => {
@@ -378,11 +393,13 @@ impl Parser {
             TokenKind::Keyword(k @ (Keyword::Let | Keyword::Const)) if self.peek_at(1) == &TokenKind::LBracket => {
                 let constant = *k == Keyword::Const;
                 self.advance();
+                let mark = self.declared.len();
                 let (names, rest) = self.list_pattern()?;
+                let at = self.declared_since(mark);
                 self.expect(&TokenKind::Eq, "after the list of variables")?;
                 let value = self.expression()?;
                 self.expect(&TokenKind::Semicolon, "after the declaration")?;
-                StmtKind::LetList { constant, names, rest, value }
+                StmtKind::LetList { constant, names, rest, value, at }
             }
             TokenKind::Keyword(Keyword::Let) => {
                 self.advance();
@@ -505,11 +522,13 @@ impl Parser {
     }
 
     /// `= value;` after the name of a declaration.
+    /// The name was the last token read.
     fn declaration_value(&mut self, constant: bool, name: String, ty: Option<TypeExpr>) -> Result<StmtKind> {
+        let at = vec![(name.clone(), self.last_span)];
         self.expect(&TokenKind::Eq, &format!("after `${name}`: variables are declared with a value"))?;
         let value = self.expression()?;
         self.expect(&TokenKind::Semicolon, "after the declaration")?;
-        Ok(StmtKind::Let { constant, name, ty, value })
+        Ok(StmtKind::Let { constant, name, ty, value, at })
     }
 
     /// A statement that starts with a type: a declaration (`string $name = ...`)
@@ -894,14 +913,14 @@ impl Parser {
         let mut rest = None;
         while !self.check(&TokenKind::RBracket) {
             if self.eat(&TokenKind::Ellipsis) {
-                rest = Some(self.expect_variable("after `...`")?);
+                rest = Some(self.declared_variable("after `...`")?);
                 self.eat(&TokenKind::Comma);
                 if !self.check(&TokenKind::RBracket) {
                     return self.error_here("`...$rest` can only be the last one");
                 }
                 break;
             }
-            names.push(self.expect_variable("in the list of variables")?);
+            names.push(self.declared_variable("in the list of variables")?);
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
@@ -1084,20 +1103,22 @@ impl Parser {
     fn for_statement(&mut self) -> Result<StmtKind> {
         self.advance();
         self.expect(&TokenKind::LParen, "after `for`")?;
+        let mark = self.declared.len();
         if self.check(&TokenKind::LBracket) {
             let (names, rest) = self.list_pattern()?;
+            let at = self.declared_since(mark);
             self.expect(&TokenKind::Keyword(Keyword::In), "in the `for`")?;
             let iterable = self.expression()?;
             self.expect(&TokenKind::RParen, "after the `for`")?;
             let body = Box::new(self.statement()?);
-            return Ok(StmtKind::For { pattern: ForPattern::List { names, rest }, ty: None, iterable, body });
+            return Ok(StmtKind::For { pattern: ForPattern::List { names, rest }, ty: None, iterable, body, at });
         }
         // The type of the element, before its variable *(i.e. `for (IGenerator $g in ...)`)*
         let typed = |p: &mut Self| -> Result<Option<TypeExpr>> {
             if matches!(p.peek().kind, TokenKind::Variable(_)) { Ok(None) } else { p.parse_type().map(Some) }
         };
         let mut ty = typed(self)?;
-        let first = self.expect_variable("in the `for`")?;
+        let first = self.declared_variable("in the `for`")?;
         let pattern = if self.check(&TokenKind::Comma) || self.check(&TokenKind::FatArrow) {
             if ty.is_some() {
                 return self.error_here("the type goes before the variable of the element (i.e. `for ($i, string $line in $lines)`)");
@@ -1116,19 +1137,20 @@ impl Parser {
                 }
             } else if indexed {
                 ty = typed(self)?;
-                ForPattern::Indexed { index: first, value: self.expect_variable("after `,`")? }
+                ForPattern::Indexed { index: first, value: self.declared_variable("after `,`")? }
             } else {
                 ty = typed(self)?;
-                ForPattern::KeyValue { key: first, value: self.expect_variable("after `=>`")? }
+                ForPattern::KeyValue { key: first, value: self.declared_variable("after `=>`")? }
             }
         } else {
             ForPattern::Value(first)
         };
+        let at = self.declared_since(mark);
         self.expect(&TokenKind::Keyword(Keyword::In), "in the `for`")?;
         let iterable = self.expression()?;
         self.expect(&TokenKind::RParen, "after the `for`")?;
         let body = Box::new(self.statement()?);
-        Ok(StmtKind::For { pattern, ty, iterable, body })
+        Ok(StmtKind::For { pattern, ty, iterable, body, at })
     }
 
     // ---- Types ----

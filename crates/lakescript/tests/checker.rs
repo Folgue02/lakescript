@@ -514,6 +514,17 @@ pub const number $shared = 3;
     assert!(warnings("class Size {\n    pub number @n;\n    implement IEquals {\n        pub bool equals?(Self $other) = true;\n    }\n}\noutln(Size(1).equals?(Size(2)));").is_empty());
 }
 
+/// A variable never used is pointed at by its name alone, not the whole
+/// statement or loop it's declared in.
+#[test]
+fn a_variable_never_used_is_pointed_at_by_its_name() {
+    let source = "for ($x in [1, 2]) {\n    outln(1);\n}\nfor ($i, string $v in ['a']) outln($v);\nfor ($k => [$a, $b] in {'x' => [1, 2]}) outln([$k, $a]);\nlet $q = [1, 2].map(($n) -> $n);\nif (true) {\n    let $inner = 2;\n}\nconst [$m, ...$rest] = [1, 2];\noutln($m);\n";
+    let mut engine = Engine::with_output(CapturedOutput::new());
+    engine.check_source(source).unwrap();
+    let found: Vec<String> = engine.warnings().iter().map(|w| format!("{}:{} {}", w.span.line, w.span.column, &source[w.span.start..w.span.end])).collect();
+    assert_eq!(found, ["1:6 $x", "4:6 $i", "5:17 $b", "6:5 $q", "8:9 $inner", "10:15 $rest"]);
+}
+
 /// A statement whose value is never used, and a comparison with `null` that's
 /// always the same *(see Warnings in ideas/tooling/diagnostics.md)*.
 #[test]

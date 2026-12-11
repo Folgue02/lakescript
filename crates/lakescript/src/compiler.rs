@@ -483,7 +483,7 @@ impl<'a> Compiler<'a> {
                     self.define(target);
                 }
             }
-            StmtKind::LetList { constant, names, rest, value } => {
+            StmtKind::LetList { constant, names, rest, value, .. } => {
                 self.expr(value)?;
                 self.span = stmt.span;
                 self.destructure(names, rest, *constant)?;
@@ -2184,7 +2184,7 @@ fn assertion(cond: &Expr, text: &str, message: Option<&Expr>, span: Span) -> Stm
     match &cond.kind {
         ExprKind::Binary { op: op @ (BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::LtEq | BinaryOp::GtEq), left, right } => {
             let (l, r) = ("__assertLeft", "__assertRight");
-            let side = |name: &str, value: &Expr| stmt(StmtKind::Let { constant: true, name: name.to_string(), ty: None, value: value.clone() });
+            let side = |name: &str, value: &Expr| stmt(StmtKind::Let { constant: true, name: name.to_string(), ty: None, value: value.clone(), at: Vec::new() });
             let var = |name: &str| at(ExprKind::Variable(name.to_string()));
             let compared = Expr { kind: ExprKind::Binary { op: *op, left: Box::new(var(l)), right: Box::new(var(r)) }, span: cond.span };
             stmt(StmtKind::Block(vec![side(l, left), side(r, right), check(compared, fail(vec![var(l), var(r)]))]))
@@ -2192,7 +2192,7 @@ fn assertion(cond: &Expr, text: &str, message: Option<&Expr>, span: Span) -> Stm
         // `.equals()` compares lists and maps by their values: both sides are shown too
         ExprKind::MethodCall { receiver, method, args, nullable: false } if method == "equals" && args.len() == 1 && args[0].name.is_none() && !args[0].spread => {
             let (l, r) = ("__assertLeft", "__assertRight");
-            let side = |name: &str, value: &Expr| stmt(StmtKind::Let { constant: true, name: name.to_string(), ty: None, value: value.clone() });
+            let side = |name: &str, value: &Expr| stmt(StmtKind::Let { constant: true, name: name.to_string(), ty: None, value: value.clone(), at: Vec::new() });
             let var = |name: &str| at(ExprKind::Variable(name.to_string()));
             let arg = vec![Arg { name: None, value: var(r), spread: false }];
             let compared = Expr { kind: ExprKind::MethodCall { receiver: Box::new(var(l)), method: method.clone(), args: arg, nullable: false }, span: cond.span };
