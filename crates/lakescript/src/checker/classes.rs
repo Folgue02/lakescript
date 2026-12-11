@@ -557,6 +557,11 @@ impl Checker<'_> {
         use super::names::{Show, class_place};
         self.note_class(class, span, span.start, &decl.name);
         let name = class.0.name.clone();
+        // An enum's values, where they're written
+        for value in &decl.values {
+            let place = class_place(class, Some(&format!("::{}", value.name)), &value.name);
+            self.note(value.span, value.span.start, "", &value.name, Show::Text(format!("{name}::{}", value.name)), None, place);
+        }
         for member in &decl.members {
             let s = member.span;
             match &member.kind {
@@ -566,12 +571,12 @@ impl Checker<'_> {
                     } else {
                         class.0.body.borrow().fields.iter().find(|f| f.name == *field).map(|f| f.ty.clone())
                     };
-                    let (prefix, key, what) = if member.is_static { ("$", format!("${field}"), "A static field") } else { ("@", field.clone(), "A field") };
+                    let (prefix, key) = if member.is_static { ("$", format!("${field}")) } else { ("@", field.clone()) };
                     let shown = if member.is_static { format!("{name}::$") } else { "@".into() };
                     let show = Show::Field { constant: *constant, prefix: shown, name: field.clone(), ty: found.unwrap_or(Ty::Any) };
                     let needle = format!("{prefix}{field}");
                     let place = class_place(class, Some(&key), &needle);
-                    self.note(s, ty.span.end, "", &needle, show, Some(format!("{what} of `{name}`.")), place);
+                    self.note(s, ty.span.end, "", &needle, show, None, place);
                 }
                 MemberKind::Method { decl: method, .. } => {
                     let table = if member.is_static { "::" } else { "" };
@@ -584,8 +589,7 @@ impl Checker<'_> {
                     let shown = if member.is_static { format!("{name}::{}", method.name) } else { method.name.clone() };
                     let show = Show::Func { name: shown, ty: Ty::Func(sig) };
                     let place = class_place(class, Some(&format!("{table}{}", method.name)), &method.name);
-                    let what = if member.is_static { "A static method" } else { "A method" };
-                    self.note(s, s.start, "", &method.name, show, Some(format!("{what} of `{name}`.")), place);
+                    self.note(s, s.start, "", &method.name, show, None, place);
                 }
                 MemberKind::Constructor(_) => {}
             }
@@ -973,7 +977,7 @@ impl Checker<'_> {
                     let place = super::names::class_place(&owner, Some(name), &format!("@{name}"));
                     // `@name` is one token, and `$object.name` has the name after the object
                     let (from, needle) = if matches!(target.kind, ExprKind::This) { (span.start, format!("@{name}")) } else { (target.span.end, name.to_string()) };
-                    self.note(span, from, "", &needle, show, Some(format!("A field of `{}`.", owner.0.name)), place);
+                    self.note(span, from, "", &needle, show, None, place);
                 }
                 Ok(ty)
             }
@@ -995,13 +999,22 @@ impl Checker<'_> {
             }
             return self.fail(format!("there's no class named `{class}`"), span);
         };
-        self.note_class(&c, span, span.start, class);
+        // A class of a module *(i.e. `time::Duration`)*: the module, then the class
+        match class.split_once("::").filter(|(m, _)| !crate::parser::is_type_name(m)) {
+            Some((module, member)) => {
+                if let Some(m) = self.lookup_module(module) {
+                    self.note_module(module, &m, span);
+                }
+                self.note_class(&c, span, span.start + module.chars().count() + 2, member);
+            }
+            None => self.note_class(&c, span, span.start, class),
+        }
         let lead = format!("{class}::");
         if !variable && c.0.body.borrow().values.iter().any(|v| v == name) {
             if self.recording() {
                 let show = super::names::Show::Text(format!("{}::{name}", c.0.name));
                 let place = super::names::class_place(&c, Some(&format!("::{name}")), name);
-                self.note(span, span.start, &lead, name, show, Some(format!("A value of the enum `{}`.", c.0.name)), place);
+                self.note(span, span.start, &lead, name, show, None, place);
             }
             return Ok(Ty::Object(c, Vec::new()));
         }
@@ -1014,7 +1027,7 @@ impl Checker<'_> {
             if self.recording() {
                 let show = super::names::Show::Field { constant: field.constant, prefix: format!("{}::$", c.0.name), name: name.to_string(), ty: field.ty.clone() };
                 let place = super::names::class_place(&c, Some(&format!("${name}")), &format!("${name}"));
-                self.note(span, span.start, &lead, &format!("${name}"), show, Some(format!("A static field of `{}`.", c.0.name)), place);
+                self.note(span, span.start, &lead, &format!("${name}"), show, None, place);
             }
             Ok(field.ty)
         } else {
@@ -1039,7 +1052,7 @@ impl Checker<'_> {
             if self.recording() {
                 let show = super::names::Show::Func { name: format!("{}::{name}", c.0.name), ty: Ty::Func(method.ty.clone()) };
                 let place = super::names::class_place(&c, Some(&format!("::{name}")), name);
-                self.note(span, span.start, &lead, name, show, Some(format!("A static method of `{}`.", c.0.name)), place);
+                self.note(span, span.start, &lead, name, show, None, place);
             }
             Ok(Ty::Func(method.ty))
         }

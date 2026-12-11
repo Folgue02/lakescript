@@ -24,7 +24,8 @@ pub struct Name {
     pub end: usize,
     /// Its declaration, as Lakescript code *(i.e. `number $count`)*.
     pub code: String,
-    /// What it is, in a sentence *(i.e. "A method of `Person`.")*.
+    /// The description of a built-in, from the notes *(i.e. `.upper()`'s)*: the
+    /// ones of the code come from its `///` comment.
     pub about: Option<String>,
     /// The `///` comment of its declaration.
     pub doc: Option<String>,
@@ -164,7 +165,7 @@ impl Checker<'_> {
         for item in items {
             let (needle, key) = if item.variable { (format!("${}", item.name), format!("${}", item.name)) } else { (item.name.clone(), item.name.clone()) };
             let place = module.places.get(&key).cloned();
-            let about = Some(format!("From `{}`.", module_name(&module.path)));
+            let about = None;
             let show = if item.variable {
                 module.constants.get(&item.name).map(|ty| Show::Var { constant: true, name: item.name.clone(), ty: ty.clone() })
             } else if let Some(Ty::Object(class, _)) = module.types.get(&item.name) {
@@ -190,7 +191,7 @@ impl Checker<'_> {
             Some(p) => format!("class {name} extends {p}"),
             None => format!("class {name}"),
         };
-        self.note(span, span.start, "", name, Show::Text(code), Some("A built-in exception.".into()), None);
+        self.note(span, span.start, "", name, Show::Text(code), None, None);
     }
 
     /// Notes a class's name.
@@ -228,7 +229,7 @@ fn module_info(module: &ModuleSig) -> (Show, Option<String>, Option<Place>) {
     let std = module.path.starts_with("std/") || module.path.starts_with(crate::stdlib::EMBEDDED) || !module.path.contains(['/', '\\']);
     let code = format!("module {}", module_name(&module.path));
     if std {
-        return (Show::Text(code), Some("A module of the standard library.".into()), None);
+        return (Show::Text(code), None, None);
     }
     let place = Place { file: Some(module.path.clone()), span: Span::default(), needle: String::new(), doc: false, param: None };
     (Show::Text(code), None, Some(place))

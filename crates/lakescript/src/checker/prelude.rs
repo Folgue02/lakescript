@@ -67,6 +67,13 @@ impl Prelude {
         let mut sections: Vec<(&'static str, String, HashMap<String, String>)> = Vec::new();
         let mut doc: Option<&str> = None;
         for line in TEXT.lines() {
+            // The description of a method the checker handles itself *(i.e. `.as()`)*
+            if let Some(name) = line.strip_prefix("#= ") {
+                if let (Some(text), Some((_, _, docs))) = (doc.take(), sections.last_mut()) {
+                    docs.insert(name.to_string(), text.to_string());
+                }
+                continue;
+            }
             if line.starts_with('#') || line.trim().is_empty() {
                 continue;
             }

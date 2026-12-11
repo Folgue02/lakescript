@@ -841,7 +841,7 @@ impl<'a> Checker<'a> {
                             Ty::Object(class, given)
                         } else if self.scopes.iter().any(|s| s.generics.contains(n)) {
                             if self.recording() {
-                                self.note(ty.span, ty.span.start, "", n, names::Show::Text(n.to_string()), Some("A type parameter.".into()), None);
+                                self.note(ty.span, ty.span.start, "", n, names::Show::Text(n.to_string()), None, None);
                             }
                             Ty::Param(Rc::from(n))
                         } else {
@@ -1356,12 +1356,11 @@ impl<'a> Checker<'a> {
                 return self.fail(format!("the parameter `${}` of `{}` has the name of a variable that already exists", p.name, decl.name), span);
             }
             let place = self.recording().then(|| names::Place { param: Some(p.name.clone()), ..self.here(span, format!("${}", p.name), false) });
-            let about = if decl.name.is_empty() || decl.name == "anonymous" { "A parameter.".to_string() } else { format!("A parameter of `{}`.", decl.name) };
             if let Some(place) = &place {
                 let show = names::Show::Var { constant: false, name: p.name.clone(), ty: ty.clone() };
-                self.note(span, span.start, "", &place.needle.clone(), show, Some(about.clone()), Some(place.clone()));
+                self.note(span, span.start, "", &place.needle.clone(), show, None, Some(place.clone()));
             }
-            self.scopes.last_mut().unwrap().vars.insert(p.name.clone(), VarInfo { ty, constant: false, place, about: Some(about), used: None });
+            self.scopes.last_mut().unwrap().vars.insert(p.name.clone(), VarInfo { ty, constant: false, place, about: None, used: None });
             // Anonymous functions' parameters are the caller's to decide
             if self.warn_params && !(decl.name.is_empty() || decl.name == "anonymous") {
                 self.track(&p.name, p.span, true);
@@ -1960,7 +1959,7 @@ impl<'a> Checker<'a> {
                 if self.recording() {
                     let show = names::Show::Func { name: method.clone(), ty: Ty::Func(m.ty.clone()).substitute(&map) };
                     let place = names::class_place(&owner, Some(method), method);
-                    self.note(span, span.start, "", method, show, Some(format!("A method of `{}`.", owner.0.name)), place);
+                    self.note(span, span.start, "", method, show, None, place);
                 }
                 self.call(&m.ty, &map, args, method, span)?
             }
@@ -2119,10 +2118,7 @@ impl<'a> Checker<'a> {
                     if self.recording() {
                         let place = self.function_place(name);
                         let show = names::Show::Func { name: name.clone(), ty: Ty::Func(f.clone()) };
-                        let about = place.is_none().then(|| match self.prelude.module("general").and_then(|g| g.docs.get(name.as_str())) {
-                            Some(doc) => format!("A built-in function.\n\n{doc}"),
-                            None => "A built-in function.".to_string(),
-                        });
+                        let about = place.is_none().then(|| self.prelude.module("general").and_then(|g| g.docs.get(name.as_str())).cloned()).flatten();
                         self.note(span, span.start, "", name, show, about, place);
                     }
                     Ty::Func(f)
@@ -2159,11 +2155,8 @@ impl<'a> Checker<'a> {
                         if self.recording() {
                             let show = names::Show::Func { name: name.clone(), ty: Ty::Func(f.clone()) };
                             let place = m.places.get(name).cloned();
-                            let about = match m.docs.get(name) {
-                                Some(doc) => format!("From `{}`.\n\n{doc}", names::module_name(&m.path)),
-                                None => format!("From `{}`.", names::module_name(&m.path)),
-                            };
-                            self.note(span, span.start, &format!("{module}::"), name, show, Some(about), place);
+                            let about = m.docs.get(name).cloned();
+                            self.note(span, span.start, &format!("{module}::"), name, show, about, place);
                         }
                         Ty::Func(f.clone())
                     }
@@ -2185,7 +2178,7 @@ impl<'a> Checker<'a> {
                         if self.recording() {
                             let show = names::Show::Var { constant: true, name: name.clone(), ty: t.clone() };
                             let place = m.places.get(&format!("${name}")).cloned();
-                            self.note(span, span.start, &format!("{module}::"), &format!("${name}"), show, Some(format!("From `{}`.", names::module_name(&m.path))), place);
+                            self.note(span, span.start, &format!("{module}::"), &format!("${name}"), show, None, place);
                         }
                         t.clone()
                     }
@@ -2295,6 +2288,14 @@ impl<'a> Checker<'a> {
                 let t = self.ty(ty)?;
                 if matches!(t, Ty::Func(_)) {
                     return self.fail("function types can't be checked while the script runs, because types are removed before it runs", ty.span);
+                }
+                if self.recording() {
+                    let (word, code) = match check {
+                        TypeCheckKind::Is => ("is", format!("bool is(type {t})")),
+                        TypeCheckKind::As => ("as", format!("{t} as(type {t})")),
+                    };
+                    let about = self.prelude.method_doc("any", word).map(str::to_string);
+                    self.note(span, receiver.span.end, "", word, names::Show::Text(code), about, None);
                 }
                 match check {
                     TypeCheckKind::Is => Ty::Bool,
@@ -2565,7 +2566,7 @@ impl<'a> Checker<'a> {
                 let from = arg.value.span.start.saturating_sub(n.chars().count() + 4);
                 let definition = names::Place { needle: format!("${n}"), doc: false, param: Some(n.clone()), ..place.clone() };
                 let show = names::Show::Var { constant: false, name: n.clone(), ty: sig.params[i].clone() };
-                self.note(span, from, "", n, show, Some(format!("A parameter of `{name}`.")), Some(definition));
+                self.note(span, from, "", n, show, None, Some(definition));
             }
         }
         let mut map = receiver.clone();
@@ -2730,7 +2731,13 @@ impl<'a> Checker<'a> {
         }
         // What every value has, before any class's own methods: no class can have its own
         if method == "into" {
-            return self.into_class(&r, args, span);
+            let made = self.into_class(&r, args, span)?;
+            if self.recording() {
+                let code = format!("{} into(type {})", self.resolve(&made), self.resolve(&made));
+                let about = self.prelude.method_doc("any", "into").map(str::to_string);
+                self.note(span, receiver_expr.span.end, "", "into", names::Show::Text(code), about, None);
+            }
+            return Ok(made);
         }
         if let Ty::Object(class, class_args) = &r {
             if let Some((m, owner)) = class.find_method(method) {
@@ -2746,7 +2753,7 @@ impl<'a> Checker<'a> {
                 if self.recording() {
                     let show = names::Show::Func { name: method.to_string(), ty: Ty::Func(chosen.ty.clone()).substitute(&receiver) };
                     let place = names::class_place(&owner, Some(method), method);
-                    self.note(span, receiver_expr.span.end, "", method, show, Some(format!("A method of `{}`.", owner.0.name)), place);
+                    self.note(span, receiver_expr.span.end, "", method, show, None, place);
                 }
                 return self.call(&chosen.ty, &receiver, args, method, span);
             }
@@ -2825,11 +2832,8 @@ impl<'a> Checker<'a> {
         let map: HashMap<Rc<str>, Ty> = names.into_iter().zip(params).collect();
         if self.recording() {
             let show = names::Show::Func { name: method.to_string(), ty: Ty::Func(sig.clone()).substitute(&map) };
-            let about = match self.prelude.method_doc(owner, method) {
-                Some(doc) => format!("A method of `{owner}`.\n\n{doc}"),
-                None => format!("A method of `{owner}`."),
-            };
-            self.note(span, receiver_expr.span.end, "", method, show, Some(about), None);
+            let about = self.prelude.method_doc(owner, method).map(str::to_string);
+            self.note(span, receiver_expr.span.end, "", method, show, about, None);
         }
         let ret = self.call(&sig, &map, args, &format!(".{method}()"), span)?;
         if !changes_its_value(key, method) {

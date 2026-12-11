@@ -166,8 +166,12 @@ def members(path):
                 c = cells(lines[i])
                 member, returns = c[0].strip('`'), c[1].strip('`')
                 about = doc_line(c[2]) if len(c) > 2 else ''
-                # `.as()`, `.is()` and `.into()` take a type, and the checker handles them itself
+                # `.as()`, `.is()` and `.into()` take a type, and the checker handles them
+                # itself: only their description, under `#= name`
                 if member.startswith(('as(', 'is(', 'into(')):
+                    if about:
+                        result.append(f'/// {about}')
+                        result.append(f'#= {member.split("(")[0]}')
                     i += 1
                     continue
                 # The description, for hover *(see ideas/tooling/lsp.md)*

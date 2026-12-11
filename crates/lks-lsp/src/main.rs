@@ -635,6 +635,10 @@ impl Server {
                 return Some(CompletionResponse::Array(items));
             }
         }
+        // In the text of a string or in a comment there's nothing to complete *(the code of an f-string's `{...}` is code)*
+        if in_text(&line) {
+            return Some(CompletionResponse::Array(Vec::new()));
+        }
         // `/` asks for completion only for `use` paths: after a division there's nothing to offer
         if cursor > 0 && chars[cursor - 1] == '/' {
             return Some(CompletionResponse::Array(Vec::new()));
@@ -664,7 +668,12 @@ impl Server {
         // A `$` alone isn't a variable yet: it gets a name, so the file can be read
         let byte = text.char_indices().nth(cursor).map(|(b, _)| b).unwrap_or(text.len());
         let mut after = byte;
-        if matches!(context, Context::Variable) && start == cursor {
+        // Nor is nothing in an f-string's `{}`
+        let empty_code = matches!(context, Context::Word) && start == cursor && open_interpolation(&line) && {
+            let next = chars[cursor..].iter().find(|c| !c.is_whitespace());
+            matches!(next, None | Some('}') | Some('"') | Some('\n'))
+        };
+        if (matches!(context, Context::Variable) || empty_code) && start == cursor {
             text.insert_str(byte, "lksCompleting");
             after += "lksCompleting".len();
         }
@@ -1138,49 +1147,77 @@ fn signature_params(code: &str) -> Option<(Vec<SignatureParam>, String)> {
     Some((params, code.to_string()))
 }
 
-/// Whether a line, up to the cursor, ends inside the `{...}` code of an
-/// f-string *(i.e. `outln(f"hi {$name.`)*.
-fn open_interpolation(line: &str) -> bool {
+/// Where the end of a line is: in code, in the text of a string or a comment,
+/// and how deep in the `{` of f-strings.
+struct LineEnd {
+    in_text: bool,
+    depth: usize,
+}
+
+fn line_end(line: &str) -> LineEnd {
     let chars: Vec<char> = line.chars().collect();
     // Outside strings, in an f-string's text, or in its code, how deep in `{`
     let (mut in_fstring, mut depth) = (false, 0usize);
+    let mut in_text = false;
     let mut i = 0;
+    // Skips a string from its quote at `i`: whether it ended on the line
+    let skip = |i: &mut usize, quote: char| -> bool {
+        *i += 1;
+        while *i < chars.len() && chars[*i] != quote {
+            *i += if chars[*i] == '\\' { 2 } else { 1 };
+        }
+        *i < chars.len()
+    };
     while i < chars.len() {
         let c = chars[i];
+        in_text = false;
         if depth > 0 {
             match c {
                 '{' => depth += 1,
                 '}' => depth -= 1,
                 // A string inside the code
-                '\'' => {
-                    i += 1;
-                    while i < chars.len() && chars[i] != '\'' {
-                        i += if chars[i] == '\\' { 2 } else { 1 };
-                    }
-                }
+                '\'' => in_text = !skip(&mut i, '\''),
                 _ => {}
             }
         } else if in_fstring {
+            in_text = true;
             match c {
                 '\\' => i += 1,
                 '{' if chars.get(i + 1) == Some(&'{') => i += 1,
-                '{' => depth = 1,
-                '"' => in_fstring = false,
+                '{' => {
+                    depth = 1;
+                    in_text = false;
+                }
+                '"' => {
+                    in_fstring = false;
+                    in_text = false;
+                }
                 _ => {}
             }
         } else if c == '"' && i > 0 && chars[i - 1] == 'f' && (i < 2 || !(chars[i - 2].is_alphanumeric() || chars[i - 2] == '_')) {
             in_fstring = true;
+            in_text = true;
         } else if c == '\'' || c == '"' {
             // Any other string
-            let quote = c;
-            i += 1;
-            while i < chars.len() && chars[i] != quote {
-                i += if chars[i] == '\\' { 2 } else { 1 };
-            }
+            in_text = !skip(&mut i, c);
+        } else if c == '/' && chars.get(i + 1) == Some(&'/') {
+            // A comment, to the end of the line
+            return LineEnd { in_text: true, depth };
         }
         i += 1;
     }
-    depth > 0
+    LineEnd { in_text, depth }
+}
+
+/// Whether the end of a line is in the code of an f-string's `{`, not closed yet.
+fn open_interpolation(line: &str) -> bool {
+    line_end(line).depth > 0
+}
+
+/// Whether the end of a line is in the text of a string or in a comment,
+/// where there's nothing to complete.
+fn in_text(line: &str) -> bool {
+    line_end(line).in_text
 }
 
 /// Whether the rest of a line closes the `{` of an f-string the cursor is in:

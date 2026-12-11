@@ -39,7 +39,7 @@ fn variables_and_functions() {
     let push = at(&names, source, "push", 0);
     // With its description from the notes, like `ferry doc` shows it
     let about = push.about.as_deref().unwrap();
-    assert!(about.starts_with("A method of `list`.\n\nAdds "), "{about}");
+    assert!(about.starts_with("Adds the values at the end"), "{about}");
     assert_eq!(push.code, "list<number> push(...number $values)");
     assert!(push.definition.is_none());
 
@@ -50,7 +50,8 @@ fn variables_and_functions() {
 
     let param = at(&names, source, "$times", 1);
     assert_eq!(param.code, "number $times");
-    assert_eq!(param.about.as_deref(), Some("A parameter of `greet`."));
+    // Only its type and name, with nothing said about it
+    assert_eq!(param.about, None);
     assert_eq!(param.doc, None);
     assert_eq!(definition(source, param), "$times");
 }
@@ -70,7 +71,7 @@ fn classes_and_their_members() {
 
     let x = at(&names, source, "x + $p", 0);
     assert_eq!(x.code, "number @x");
-    assert_eq!(x.about.as_deref(), Some("A field of `Point`."));
+    assert_eq!(x.about, None);
     assert_eq!(x.doc.as_deref(), Some("Across"));
     assert_eq!(definition(source, x), "@x");
 
@@ -90,12 +91,12 @@ fn modules_exceptions_and_types() {
     let names = names(source);
     let fs = at(&names, source, "fs::", 0);
     assert_eq!(fs.code, "module std/fs");
-    assert_eq!(fs.about.as_deref(), Some("A module of the standard library."));
+    assert_eq!(fs.about, None);
     assert_eq!(at(&names, source, "fs;", 0).code, "module std/fs");
     assert_eq!(at(&names, source, "name}", 0).code, "string name(string $path)");
     assert_eq!(at(&names, source, "IOError", 0).code, "class IOError extends Exception");
     assert_eq!(at(&names, source, "Self", 0).code, "class Box<T>");
-    assert_eq!(at(&names, source, "T @item", 0).about.as_deref(), Some("A type parameter."));
+    assert_eq!(at(&names, source, "T @item", 0).about, None);
     // Assigned to: still the variable
     let count = at(&names, source, "$count = 2", 0);
     assert_eq!((count.code.as_str(), line_of(source, count)), ("number $count", 6));
@@ -109,7 +110,7 @@ fn parameters_have_their_line_of_the_comment() {
     for (text, nth) in [("$times", 1), ("$times", 2), ("times", 4)] {
         let param = at(&names, source, text, nth);
         assert_eq!(param.code, "number $times", "{text} {nth}");
-        assert_eq!(param.about.as_deref(), Some("A parameter of `greet`."));
+        assert_eq!(param.about, None);
         assert_eq!(param.doc.as_deref(), Some("how many times, at least 1"), "{text} {nth}");
         assert_eq!(definition(source, param), "$times");
     }
@@ -125,10 +126,26 @@ fn built_ins_have_their_descriptions() {
     let source = "use std/path;\noutln('a'.upper());\nexit(0);\noutln(path::join('a', 'b'));\noutln([1].toString());\n";
     let names = names(source);
     let about = |text: &str| at(&names, source, text, 0).about.clone().unwrap_or_default();
-    assert!(about("upper").starts_with("A method of `string`.\n\n"), "{}", about("upper"));
-    assert!(about("upper").to_lowercase().contains("upper"), "{}", about("upper"));
-    assert!(about("exit").starts_with("A built-in function.\n\n"), "{}", about("exit"));
-    assert!(about("join").starts_with("From `std/path`.\n\n"), "{}", about("join"));
+    assert!(about("upper").starts_with("All letters in upper case"), "{}", about("upper"));
+    assert!(about("exit").starts_with("Stops the script"), "{}", about("exit"));
+    assert!(!about("join").is_empty() && !about("join").starts_with("From"), "{}", about("join"));
     // A method every value has is the `any` type's
-    assert!(about("toString").starts_with("A method of `any`.\n\nThe value as text"), "{}", about("toString"));
+    assert!(about("toString").starts_with("The value as text"), "{}", about("toString"));
+}
+
+#[test]
+fn every_name_has_its_signature() {
+    let source = "use std/time;\nenum Color { RED, GREEN }\nconst $d = '5m'.into(time::Duration);\noutln([$d.is(time::Duration), $d.as(time::Duration), time::Duration::of(hours: 1)]);\n";
+    let names = names(source);
+    let code = |text: &str, nth: usize| at(&names, source, text, nth).code.clone();
+    // The ones that take a type, with what they make
+    assert_eq!(code("into", 0), "Duration into(type Duration)");
+    assert_eq!(code("is(", 0), "bool is(type Duration)");
+    assert_eq!(code("as(", 0), "Duration as(type Duration)");
+    assert!(at(&names, source, "into", 0).about.as_deref().unwrap_or("").starts_with("Makes a value of that type"));
+    // An enum's value where it's written
+    assert_eq!(code("RED", 0), "Color::RED");
+    // `time::` is the module, and `Duration` its class
+    assert_eq!(code("time::Duration::of", 0), "module std/time");
+    assert_eq!(code("Duration::of", 0), "class Duration");
 }

@@ -184,7 +184,9 @@ fn hover_shows_the_type_and_the_comment() {
     let hover = server.at("textDocument/hover", &script, 3, 14);
     assert!(hover["contents"]["value"].as_str().unwrap().contains("list<string> $words"), "{hover}");
     let hover = server.at("textDocument/hover", &script, 3, 21);
-    assert!(hover["contents"]["value"].as_str().unwrap().contains("A method of `list`."), "{hover}");
+    // A built-in method: its signature and its description, and nothing else
+    let value = hover["contents"]["value"].as_str().unwrap();
+    assert!(value.starts_with("```lakescript\n?string first()\n```\n\n") && !value.contains("A method of"), "{hover}");
     // Nothing there
     assert!(!server.at("textDocument/hover", &script, 3, 0).is_null());
     assert!(server.at("textDocument/hover", &script, 3, 32).is_null());
@@ -723,5 +725,36 @@ fn a_variable_in_a_line_with_a_syntax_error_is_used() {
     let messages: Vec<&str> = found.iter().map(|d| d["message"].as_str().unwrap()).collect();
     assert!(messages.iter().any(|m| m.starts_with("`$unused` is never used")), "{messages:?}");
     assert_eq!(messages.iter().filter(|m| m.contains("never used")).count(), 1, "{messages:?}");
+    server.stop();
+}
+
+/// Nothing is completed in the text of a string or in a comment, only in the code of an f-string's `{...}`.
+#[test]
+fn no_completion_in_strings_and_comments() {
+    let dir = temp("strings");
+    let script = dir.join("main.lks");
+    let mut server = Server::start();
+    for (text, column) in [
+        ("const $p = 'a';\noutln('x $p.');\n", 11),
+        ("const $p = 'a';\noutln('x ');\n", 9),
+        ("const $p = 'a';\noutln(f\"x $p.\");\n", 12),
+        ("const $p = 'a';\noutln(f\"{'x $p.'}\");\n", 14),
+        ("const $p = 'a';\noutln(1); // $p.\n", 15),
+    ] {
+        server.open(&script, text);
+        let found = server.at("textDocument/completion", &script, 1, column);
+        assert!(labels(&found).is_empty(), "{text}: {found}");
+    }
+    // But in the code of an f-string, also after a call and `?.`
+    for (text, column, wanted) in [
+        ("const $l = [1];\noutln(f\"{$l.first()?.}\");\n", 21, "abs"),
+        ("const $p = 'a';\noutln(f\"a {$p.upper().}\");\n", 22, "lower"),
+        ("const $p = 'a';\noutln(f\"a {$p} and {\");\n", 20, "$p"),
+        ("const $p = 'a';\noutln(f\"a {}\");\n", 11, "$p"),
+    ] {
+        server.open(&script, text);
+        let found = server.at("textDocument/completion", &script, 1, column);
+        assert!(labels(&found).contains(&wanted.to_string()), "{text}: {found}");
+    }
     server.stop();
 }
