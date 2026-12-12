@@ -30,6 +30,7 @@ The designs are on a canvas: https://claude.ai/artifact/RsYa7DqQ6GkRKH2YQUTaLb
 | `accent-soft` | `#E4EEF4` | `#1C2A35` | The ground of the current module and of badges |
 | `param` | `#8A5A3C` | `#D9AE8A` | Parameters in signatures |
 | `kw` | `#5D5A8E` | `#B3AEDF` | Keywords in signatures, the badge of classes |
+| `str` | `#46704F` | `#A3C9AE` | Strings in code blocks *(phase 14)* |
 
 - **Every kind has a badge of its own color**: modules and functions the accent, classes and methods purple, interfaces and commands blue-green, enums amber.
 
@@ -109,7 +110,10 @@ Reads a size written as text, in any case, with or without a unit
 ## Not built yet
 
 - The filter above the values of a long enum, and "Gives `+`" for the interfaces of operators.
-- Syntax highlighting for code blocks *(i.e. the examples in `///` comments and in `module.md`)*. Decided, for phase 14 in the plan of [roadmap.md](../roadmap.md); how it's done isn't decided yet.
+- Syntax highlighting for code blocks *(i.e. the examples in `///` comments and in `module.md`)*. Decided, for phase 14 in the plan of [roadmap.md](../roadmap.md). How, decided on 2026-12-12: in Rust, when the page is made, by a highlighter in the `lakescript` crate built on its own lexer, so it always matches the language and the pages need no JavaScript for it. It writes `<span>`s with the colors of Mist *(`kw`, `param`, `accent`...)*, and the interactive `lks` uses the same highlighter with ANSI colors *(see Interactive in [lks.md](lks.md))*. Built in phase 14:
+    - A block tagged `lakescript` or `lks`, or with no language, is Lakescript. Other languages *(i.e. `sh`, `toml`)* stay as they were.
+    - Keywords are `kw`, types and modules `accent`, variables and fields `param`, numbers, `true`, `false`, `null` and names in capitals *(an enum's values)* the amber of enums, comments `muted` in italics, and strings `str`, a soft green added to Mist for them: 5:1 on `code` in light and 8.6:1 in dark. Called functions stay `ink`, like the rest of the code.
+    - The code is escaped by the highlighter, so a code block can't add HTML either.
 
 ## Being discussed
 

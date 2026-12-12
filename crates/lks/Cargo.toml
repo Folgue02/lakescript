@@ -7,3 +7,5 @@ license.workspace = true
 
 [dependencies]
 lakescript.workspace = true
+nu-ansi-term = "0.50"
+reedline = "0.53.0"

@@ -26,10 +26,13 @@ use types::{ClassRef, FnTy, Ty, a};
 
 /// What the checker remembers between runs of the same engine: the types of
 /// the globals, so a later `run` can use them.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct State {
     globals: Scope,
     vars: Vec<Option<Ty>>,
+    /// At the prompt: the type of the value the last line gives, which `$_`
+    /// now has *(see `Checker::keep_value`)*.
+    pub(crate) shown: Option<String>,
 }
 
 /// Where `use` finds modules, and the ones already checked.
@@ -179,6 +182,14 @@ pub struct Checker<'a> {
     /// Whether the parameters of the function being checked warn when unused:
     /// not in methods that implement an interface or override a parent's.
     warn_params: bool,
+    /// At the prompt, the statement of the line whose value is shown: an
+    /// expression, the last statement *(see Interactive in ideas/tooling/lks.md)*.
+    pub keep_value: Option<Span>,
+    /// Its type, once checked.
+    kept: Option<Ty>,
+    /// At the prompt: a declaration at the top level replaces one with the
+    /// same name, instead of being an error.
+    pub redeclare: bool,
 }
 
 /// Where the checker was before a statement, to go back to after its error.
@@ -243,6 +254,9 @@ impl<'a> Checker<'a> {
             pure_calls: HashMap::new(),
             exhaustive: HashSet::new(),
             super_calls: 0,
+            keep_value: None,
+            kept: None,
+            redeclare: false,
             errors: Vec::new(),
             broken: HashSet::new(),
             warnings: Vec::new(),
@@ -256,6 +270,15 @@ impl<'a> Checker<'a> {
     /// Gives every error and every warning, in the order of the code.
     pub fn check_program(mut self, program: &[Stmt]) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
         let result = self.block(program);
+        // At the prompt, `$_` takes the value of the last line, if it gives one
+        self.state.shown = None;
+        if let Some(ty) = self.kept.take() {
+            let ty = self.resolve(&ty);
+            if !matches!(ty, Ty::Void | Ty::Never) {
+                self.state.shown = Some(ty.to_string());
+                self.scopes[1].vars.insert("_".into(), VarInfo { ty, constant: false, place: None, about: None, used: None });
+            }
+        }
         self.finish_names();
         self.finish_completion();
         let globals = self.scopes.remove(1);
@@ -301,6 +324,12 @@ impl<'a> Checker<'a> {
         {
             used.set(true);
         }
+    }
+
+    /// Whether a declaration here replaces one with its name: at the top
+    /// level of the prompt *(see `redeclare`)*.
+    fn replacing(&self) -> bool {
+        self.redeclare && self.scopes.len() == 2
     }
 
     fn warn(&mut self, message: impl Into<String>, span: Span) {
@@ -724,7 +753,7 @@ impl<'a> Checker<'a> {
 
     /// Declares a variable whose name is written in `at`.
     fn declare_at(&mut self, name: &str, ty: Ty, constant: bool, span: Span, at: Span) -> Check<()> {
-        if self.declared_var(name).is_some() {
+        if self.declared_var(name).is_some() && !self.replacing() {
             return self.fail(format!("`${name}` already exists. Variables can't be declared twice"), span);
         }
         if matches!(self.shallow(&ty), Ty::Never) {
@@ -956,7 +985,7 @@ impl<'a> Checker<'a> {
 
     /// Declares a function's signature before its block runs.
     fn hoist(&mut self, decl: &FunctionDecl, span: Span) -> Check<()> {
-        if self.lookup_func(&decl.name).is_some() && self.scopes.len() > 2 || self.scopes.last().unwrap().funcs.contains_key(&decl.name) {
+        if (self.lookup_func(&decl.name).is_some() && self.scopes.len() > 2 || self.scopes.last().unwrap().funcs.contains_key(&decl.name)) && !self.replacing() {
             return self.fail(format!("a function named `{}` already exists", decl.name), span);
         }
         // The type parameters are known inside the signature
@@ -1263,7 +1292,12 @@ impl<'a> Checker<'a> {
             StmtKind::Block(stmts) => self.scoped(&Vec::new(), |c| c.block(stmts))?,
             StmtKind::Expr(e) => {
                 let ty = self.expr(e, None)?;
-                self.thrown_away(e, &ty);
+                if self.keep_value == Some(span) {
+                    // At the prompt: the value is shown, so it isn't thrown away
+                    self.kept = Some(ty);
+                } else {
+                    self.thrown_away(e, &ty);
+                }
             }
         }
         Ok(())
@@ -1470,7 +1504,7 @@ impl<'a> Checker<'a> {
                             }
                         }
                         if let Some(t) = ty {
-                            if self.scopes.last().unwrap().types.contains_key(&local) {
+                            if self.scopes.last().unwrap().types.contains_key(&local) && !self.replacing() {
                                 return self.fail(format!("`{local}` is already imported: give one of them another name with `as`"), span);
                             }
                             self.scopes.last_mut().unwrap().types.insert(local, t);

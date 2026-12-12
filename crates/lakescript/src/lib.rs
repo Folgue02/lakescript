@@ -15,6 +15,7 @@ mod command;
 mod compiler;
 mod diagnostic;
 pub mod docs;
+pub mod highlight;
 mod engine;
 mod exceptions;
 mod host;
@@ -49,7 +50,7 @@ pub fn exception_names() -> Vec<&'static str> {
 pub use checker::complete::{Completion, Item as CompletionItem, ItemKind as CompletionKind};
 pub use checker::names::{Definition, Name};
 pub use diagnostic::{Call, Diagnostic, json_message, json_string};
-pub use engine::{CapturedOutput, Engine, Outcome};
+pub use engine::{CapturedOutput, Engine, Outcome, Shown, unfinished, with_semicolon};
 pub use interrupt::on_ctrl_c;
 pub use paths::{canonical, without_verbatim};
 pub use small_alloc::SmallAlloc;

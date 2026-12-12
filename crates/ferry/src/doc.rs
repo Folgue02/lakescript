@@ -349,13 +349,31 @@ fn esc(text: &str) -> String {
 /// Markdown as HTML. HTML written in it is shown as text, so a comment can't
 /// add scripts to the pages.
 fn md(text: &str) -> String {
-    use pulldown_cmark::{Event, Options, Parser};
-    let events = Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH).map(|e| match e {
-        Event::Html(h) | Event::InlineHtml(h) => Event::Text(h),
-        other => other,
-    });
+    use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+    let mut events = Vec::new();
+    // The code of a block of Lakescript, while it's read, to color it whole
+    let mut code: Option<String> = None;
+    for e in Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH) {
+        match e {
+            Event::Start(Tag::CodeBlock(ref kind)) if is_lakescript(kind) => code = Some(String::new()),
+            Event::Text(t) if code.is_some() => code.as_mut().unwrap().push_str(&t),
+            Event::End(TagEnd::CodeBlock) if code.is_some() => {
+                // Colored by the language's own lexer *(see ideas/tooling/docs.md)*, with its text escaped
+                let colored = lakescript::highlight::html(&code.take().unwrap());
+                events.push(Event::Html(format!("<pre><code class=\"language-lakescript\">{colored}</code></pre>\n").into()));
+            }
+            Event::Html(h) | Event::InlineHtml(h) => events.push(Event::Text(h)),
+            other => events.push(other),
+        }
+    }
+    fn is_lakescript(kind: &CodeBlockKind) -> bool {
+        match kind {
+            CodeBlockKind::Indented => true,
+            CodeBlockKind::Fenced(lang) => matches!(lang.split_whitespace().next(), None | Some("lakescript" | "lks")),
+        }
+    }
     let mut out = String::new();
-    pulldown_cmark::html::push_html(&mut out, events);
+    pulldown_cmark::html::push_html(&mut out, events.into_iter());
     out
 }
 
@@ -1178,14 +1196,15 @@ fn describe_item(item: &Item, file: &str) -> String {
 
 /// The Mist palette, light and dark as the system is *(see the table in
 /// `ideas/tooling/docs.md`)*.
-const STYLE: &str = r#":root{--bg:#F5F8FA;--surface:#FFFFFF;--panel:#EFF3F6;--code:#EDF2F5;--line:#DDE5EA;--line2:#E9EEF2;--input:#C6D1D9;--ink:#1B2A35;--text:#2B3B47;--muted:#5A6976;--accent:#3F6E8C;--accent-ink:#2C5470;--accent-soft:#E4EEF4;--type:#3F6E8C;--param:#8A5A3C;--kw:#5D5A8E;--mark:#F3E7C9;--b-class:#4A4675;--b-class-bg:#ECEBF6;--b-iface:#2F6B62;--b-iface-bg:#E2F0EC;--b-enum:#7A5232;--b-enum-bg:#F4ECE4;color-scheme:light}
-@media (prefers-color-scheme: dark){:root{--bg:#10161B;--surface:#151D23;--panel:#121A20;--code:#1A242C;--line:#26323B;--line2:#1F2A32;--input:#34434F;--ink:#E4EBF0;--text:#C6D2DA;--muted:#8FA0AC;--accent:#8DB8D4;--accent-ink:#B3D2E6;--accent-soft:#1C2A35;--type:#8DB8D4;--param:#D9AE8A;--kw:#B3AEDF;--mark:#4A3F25;--b-class:#C9C5EE;--b-class-bg:#272840;--b-iface:#9CD3C8;--b-iface-bg:#1A302D;--b-enum:#E2BE9C;--b-enum-bg:#33281F;color-scheme:dark}}
+const STYLE: &str = r#":root{--bg:#F5F8FA;--surface:#FFFFFF;--panel:#EFF3F6;--code:#EDF2F5;--line:#DDE5EA;--line2:#E9EEF2;--input:#C6D1D9;--ink:#1B2A35;--text:#2B3B47;--muted:#5A6976;--accent:#3F6E8C;--accent-ink:#2C5470;--accent-soft:#E4EEF4;--type:#3F6E8C;--param:#8A5A3C;--kw:#5D5A8E;--str:#46704F;--mark:#F3E7C9;--b-class:#4A4675;--b-class-bg:#ECEBF6;--b-iface:#2F6B62;--b-iface-bg:#E2F0EC;--b-enum:#7A5232;--b-enum-bg:#F4ECE4;color-scheme:light}
+@media (prefers-color-scheme: dark){:root{--bg:#10161B;--surface:#151D23;--panel:#121A20;--code:#1A242C;--line:#26323B;--line2:#1F2A32;--input:#34434F;--ink:#E4EBF0;--text:#C6D2DA;--muted:#8FA0AC;--accent:#8DB8D4;--accent-ink:#B3D2E6;--accent-soft:#1C2A35;--type:#8DB8D4;--param:#D9AE8A;--kw:#B3AEDF;--str:#A3C9AE;--mark:#4A3F25;--b-class:#C9C5EE;--b-class-bg:#272840;--b-iface:#9CD3C8;--b-iface-bg:#1A302D;--b-enum:#E2BE9C;--b-enum-bg:#33281F;color-scheme:dark}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
 a{color:var(--accent);text-decoration:none}a:hover{color:var(--accent-ink);text-decoration:underline}
 a:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 code,pre,.mono{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em}
 .t{color:var(--type)}.p{color:var(--param)}.k{color:var(--kw)}.n{color:var(--ink);font-weight:600}
+pre .v{color:var(--param)}pre .m{color:var(--type)}pre .f{color:var(--ink)}pre .s{color:var(--str)}pre .l{color:var(--b-enum)}pre .c{color:var(--muted);font-style:italic}
 .muted{color:var(--muted)}.nowrap{white-space:nowrap}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 header.top{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding:12px max(16px,2vw);background:var(--surface);border-bottom:1px solid var(--line)}
@@ -1321,3 +1340,21 @@ const SEARCH: &str = r#"(function () {
   });
 })();
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::md;
+
+    /// Code blocks of Lakescript are colored by its lexer; others aren't.
+    #[test]
+    fn code_blocks_are_colored() {
+        let html = md("```\nlet $x = 'a'; // why\n```");
+        assert!(html.contains(r#"<pre><code class="language-lakescript"><span class="k">let</span> <span class="v">$x</span> = <span class="s">'a'</span>; <span class="c">// why</span>"#), "{html}");
+        assert!(md("```lakescript\noutln(1)\n```").contains(r#"<span class="f">outln</span>"#));
+        let shell = md("```sh\nls -l\n```");
+        assert!(!shell.contains("<span"), "{shell}");
+        // What's in the code is text, never HTML
+        let html = md("```\nconst $s = '<script>';\n```");
+        assert!(html.contains("&lt;script&gt;") && !html.contains("<script>"), "{html}");
+    }
+}

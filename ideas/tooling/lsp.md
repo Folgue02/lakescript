@@ -32,6 +32,8 @@ Each one is usable on its own, with tests that send real protocol messages to th
 | 4 | Every error at once, the outline of a file, the parameters while typing a call | The checker going on after an error |
 | 5 | Find references, rename | The recorded names, across modules |
 
+- **Rename**, decided on 2026-12-12: it changes every file of the project that uses the name, also the ones not open in the editor, like rust-analyzer. Renaming the class of a type module *(i.e. `Person` in `people/Person.lks`)* renames its file too, and the `use` lines that name it.
+
 - Phase 8 is `v0.8.0` once milestones 1 to 3 work. Every error at once, from milestone 4, moved to phase 13, `v0.13.0`. The outline of a file and milestone 5 are phase 14, `v0.14.0`, since patches are only fixes *(see Plan in [roadmap.md](../roadmap.md))*.
 
 ### Status

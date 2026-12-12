@@ -53,7 +53,10 @@ fn help_and_version() {
 
 #[test]
 fn wrong_command_lines() {
+    // Without a script it's the prompt, which ends with stdin
     let out = lks(&[]);
+    assert_eq!(out.status.code(), Some(0));
+    let out = lks(&["--check"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("lks: no script given"));
     let out = lks(&["--nope", "examples/hello.lks"]);
@@ -327,4 +330,40 @@ fn a_file_its_modules_use_is_checked_as_a_module() {
     assert!(said.starts_with("error: `*` needs numbers, but got a string and a number\n --> store/Customer.lks:4:26"), "{said}");
     assert_eq!(said.matches("error:").count(), 1, "{said}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Without a script, `lks` reads code from stdin like a prompt, showing values
+/// with their types *(see Interactive in ideas/tooling/lks.md)*.
+#[test]
+fn a_prompt_without_a_script() {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lks"))
+        .args(["--color", "never"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = "let $x = [1, 2]\n$x\n$_.length()\nnumber twice(number $n) {\n    return $n * 2;\n}\ntwice(21)\n$nope\nlet $x = 'a'\n$x\nexit(3)\noutln('never')\n";
+    child.stdin.take().unwrap().write_all(lines.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "[1, 2] : list<number>\n2 : number\n42 : number\n'a' : string\n");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.starts_with("error: `$nope` isn't declared\n --> input:1:1"), "{said}");
+    assert_eq!(out.status.code(), Some(3));
+}
+
+/// `lks -e` runs code from the command line, with its last `;` left out.
+#[test]
+fn code_from_the_command_line() {
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_lks")).args(args).output().unwrap();
+    let out = run(&["-e", "use std/process; outln([1.5.round(), process::args()])", "a", "b"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "[2, ['a', 'b']]\n");
+    let out = run(&["--color", "never", "-e", "outln($x)"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).starts_with("error: `$x` isn't declared\n --> -e:1:7"), "{}", stderr(&out));
+    let out = run(&["-e"]);
+    assert_eq!(out.status.code(), Some(2));
+    // Options that need a script still do
+    assert_eq!(run(&["--check"]).status.code(), Some(2));
 }

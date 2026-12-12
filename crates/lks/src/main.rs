@@ -3,6 +3,8 @@ use std::io::IsTerminal;
 #[global_allocator]
 static ALLOCATOR: lakescript::SmallAlloc = lakescript::SmallAlloc;
 
+mod prompt;
+
 use std::path::Path;
 use std::sync::OnceLock;
 use std::process::ExitCode;
@@ -18,9 +20,12 @@ const USAGE: &str = "\
 Runs a Lakescript script.
 
 Usage: lks [options] <script> [arguments for the script...]
+       lks [options] -e <code> [arguments for the code...]
+       lks [options]
 
 Options go before the script. Everything after the script is passed to it,
-even if it looks like an option of lks.
+even if it looks like an option of lks. Without a script, lks opens a
+prompt: each line runs as it's entered, and a value is shown with its type.
 
 Options:
   --module-path <folders>
@@ -43,6 +48,9 @@ Options:
   --test           Run the tests of the script, its functions named test...,
                    instead of the script. An argument after the script
                    runs only the tests whose name has it
+  -e, --eval <code>
+                   Run the code instead of a script, checked like one.
+                   Its last `;` can be left out (i.e. lks -e 'outln(1 + 2)')
   -h, --help       Show this help
   -V, --version    Show the version of lks
   --               End the options: the next argument is the script,
@@ -111,6 +119,10 @@ fn paint() -> Paint {
 /// What the command line asks for.
 enum Request {
     Run { options: Options, script: String, args: Vec<String> },
+    /// `-e`: code from the command line.
+    Eval { options: Options, code: String, args: Vec<String> },
+    /// No script: the prompt.
+    Prompt(Options),
     Help(When),
     Version,
 }
@@ -126,7 +138,11 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Request, (String, bo
 fn parse_options(mut args: impl Iterator<Item = String>, options: &mut Options) -> Result<Request, String> {
     let script = loop {
         let Some(arg) = args.next() else {
-            return Err("no script given".into());
+            // The prompt, unless an option needs a script
+            if options.check || options.test || options.show_tokens || options.show_ast || options.show_bytecode || options.name.is_some() {
+                return Err("no script given".into());
+            }
+            return Ok(Request::Prompt(std::mem::take(options)));
         };
         match arg.as_str() {
             "--no-type-check" => options.no_type_check = true,
@@ -156,6 +172,15 @@ fn parse_options(mut args: impl Iterator<Item = String>, options: &mut Options) 
                 Some(name) => options.name = Some(name),
                 None => return Err("`--name` needs the name of the command after it".into()),
             },
+            "-e" | "--eval" => {
+                let Some(code) = args.next() else {
+                    return Err(format!("`{arg}` needs the code to run after it"));
+                };
+                if options.check || options.test || options.show_tokens || options.show_ast || options.show_bytecode {
+                    return Err(format!("`{arg}` runs code, and the other options given need a script"));
+                }
+                return Ok(Request::Eval { options: std::mem::take(options), code, args: args.collect() });
+            }
             "-h" | "--help" => return Ok(Request::Help(options.color)),
             "-V" | "--version" => return Ok(Request::Version),
             "--" => match args.next() {
@@ -189,6 +214,17 @@ fn parse_options(mut args: impl Iterator<Item = String>, options: &mut Options) 
 fn run() -> ExitCode {
     let (mut options, script, args) = match parse_args(std::env::args().skip(1)) {
         Ok(Request::Run { options, script, args }) => (options, script, args),
+        Ok(Request::Eval { mut options, code, args }) => return eval(&mut options, &code, args),
+        Ok(Request::Prompt(mut options)) => {
+            let _ = PAINT.set(Paint(options.color.colors(std::io::stderr().is_terminal())));
+            let out = Paint(options.color.colors(std::io::stdout().is_terminal()));
+            let mut engine = engine(&mut options, Vec::new());
+            // `use` finds the modules of the folder it's opened in, like a script's
+            if let Ok(here) = std::env::current_dir() {
+                engine.add_module_root(here);
+            }
+            return prompt::run(engine, out, paint());
+        }
         Ok(Request::Help(when)) => {
             print!("{}", Paint(when.colors(std::io::stdout().is_terminal())).help(USAGE));
             return ExitCode::SUCCESS;
@@ -223,25 +259,7 @@ fn run() -> ExitCode {
         return debug_print(&script, &source, &options);
     }
 
-    let mut engine = Engine::new();
-    on_ctrl_c(engine.interrupt_flag());
-    engine.set_stack_budget(STACK_SIZE - 16 * 1024 * 1024);
-    engine.set_args(args.clone());
-    engine.set_type_check(!options.no_type_check);
-    if let Some(name) = &options.name {
-        engine.set_command_name(name);
-    }
-    if let Some(folder) = &options.resources {
-        engine.set_resources(folder);
-    }
-    for folder in options.module_path.drain(..) {
-        engine.add_module_root(folder);
-    }
-    if let Some(extra) = std::env::var_os("LKS_PATH") {
-        for folder in std::env::split_paths(&extra) {
-            engine.add_module_root(folder);
-        }
-    }
+    let mut engine = engine(&mut options, args.clone());
     // A bundle made by `ferry bundle`, which checked its types already
     let bundle = lakescript::is_bundle(Path::new(&script));
     if options.check {
@@ -287,6 +305,57 @@ fn run() -> ExitCode {
         }
         Err(diagnostic) => {
             show_all(&engine, diagnostic, &script);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// An engine with what the options and `LKS_PATH` ask for.
+fn engine(options: &mut Options, args: Vec<String>) -> Engine {
+    let mut engine = Engine::new();
+    on_ctrl_c(engine.interrupt_flag());
+    engine.set_stack_budget(STACK_SIZE - 16 * 1024 * 1024);
+    engine.set_args(args);
+    engine.set_type_check(!options.no_type_check);
+    if let Some(name) = &options.name {
+        engine.set_command_name(name);
+    }
+    if let Some(folder) = &options.resources {
+        engine.set_resources(folder);
+    }
+    for folder in options.module_path.drain(..) {
+        engine.add_module_root(folder);
+    }
+    if let Some(extra) = std::env::var_os("LKS_PATH") {
+        for folder in std::env::split_paths(&extra) {
+            engine.add_module_root(folder);
+        }
+    }
+    engine
+}
+
+/// `lks -e <code>`: the code, run like a script whose folder is the current one.
+fn eval(options: &mut Options, code: &str, args: Vec<String>) -> ExitCode {
+    let _ = PAINT.set(Paint(options.color.colors(std::io::stderr().is_terminal())));
+    let _ = JSON.set(options.json);
+    let mut engine = engine(options, args);
+    if let Ok(here) = std::env::current_dir() {
+        engine.add_module_root(here);
+    }
+    let code = lakescript::with_semicolon(code);
+    match engine.run(&code) {
+        Ok(outcome) => ExitCode::from(outcome.code().clamp(0, 255) as u8),
+        Err(diagnostic) => {
+            let errors = if engine.errors().is_empty() { vec![diagnostic] } else { engine.errors().to_vec() };
+            let shown: Vec<String> = errors
+                .iter()
+                .map(|d| match (json(), d.file.is_none() && d.span.line > 0) {
+                    (true, true) => d.render_json("error", "-e", Some(&code)),
+                    (false, true) => d.render_with_source_painted("-e", &code, paint()),
+                    _ => show(d, "-e"),
+                })
+                .collect();
+            eprintln!("{}", shown.join(if json() { "\n" } else { "\n\n" }));
             ExitCode::FAILURE
         }
     }

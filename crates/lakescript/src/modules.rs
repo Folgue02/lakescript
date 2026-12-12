@@ -35,6 +35,10 @@ pub struct Globals {
     /// The modules imported whole with `use`, by number. `None` until the `use` runs.
     pub modules: RefCell<Vec<Option<ModuleSlot>>>,
     module_names: RefCell<HashMap<String, u32>>,
+    /// At the prompt: declaring a global again replaces it, instead of being
+    /// an error *(see Interactive in ideas/tooling/lks.md)*. Only the prompt's
+    /// own top level, never a module's.
+    pub redeclare: std::cell::Cell<bool>,
 }
 
 impl Globals {

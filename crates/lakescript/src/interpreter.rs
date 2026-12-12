@@ -707,7 +707,7 @@ impl<'a> Interpreter<'a> {
                     let v = self.pop();
                     let mut slots = globals.slots.borrow_mut();
                     let global = &mut slots[g as usize];
-                    if global.declared {
+                    if global.declared && !globals.redeclare.get() {
                         return Err(already_exists(&global.key, span!()));
                     }
                     global.value = v;
@@ -1742,7 +1742,7 @@ impl<'a> Interpreter<'a> {
             };
             let mut slots = globals.slots.borrow_mut();
             let slot = &mut slots[*global as usize];
-            if slot.declared {
+            if slot.declared && !globals.redeclare.get() {
                 return error(format!("`{local}` already exists"), span);
             }
             slot.value = value;

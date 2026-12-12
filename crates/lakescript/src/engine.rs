@@ -72,6 +72,19 @@ pub struct Engine {
     checked_source: String,
     /// Where the next checks look for what can be written *(see `set_completion`)*.
     completion: Option<crate::checker::complete::Request>,
+    /// At the prompt, the statement whose value is shown *(see `run_interactive`)*.
+    keep_value: Option<crate::token::Span>,
+    /// Checking a line of the prompt, where declaring a name again replaces it.
+    redeclare: bool,
+}
+
+/// What a line of the prompt gave *(see `Engine::run_interactive`)*.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    /// The value, written like inside a list *(i.e. `'abc'`, `[1, 2]`)*.
+    pub value: String,
+    /// Its type, as the checker found it *(i.e. `list<number>`)*.
+    pub ty: String,
 }
 
 /// Frees what its scripts declared: the top level of the script and of every
@@ -161,6 +174,8 @@ impl Engine {
             found: Vec::new(),
             checked_source: String::new(),
             completion: None,
+            keep_value: None,
+            redeclare: false,
         };
         engine.register_builtins();
         engine.builtins_ready = true;
@@ -273,6 +288,92 @@ impl Engine {
         let _ = self.host.output.flush();
         let _ = self.host.error.flush();
         result.map_err(|d| self.locate(d))
+    }
+
+    /// Runs a line of the interactive prompt *(see Interactive in
+    /// ideas/tooling/lks.md)*. Like `run`, what it declares stays for the next
+    /// one, but declaring a name again at the top level replaces it, and a line that ends in an
+    /// expression gives its value, which `$_` then holds. It's always checked.
+    pub fn run_interactive(&mut self, source: &str) -> Result<(Outcome, Option<Shown>), Diagnostic> {
+        self.errors.clear();
+        self.warnings.clear();
+        let path = self.host.state.script_path.clone();
+        let source = with_semicolon(source);
+        let parse = |s: &str| crate::parse_in(s, 0, self.stack_budget, &self.host.loader, path.as_deref(), false);
+        let program = match parse(&source) {
+            Ok((program, _)) => program,
+            // `{'a' => 1}` is a map, not a block
+            Err(e) => match source.trim_start().starts_with('{').then(|| parse(&format!("({});", source.trim_end().trim_end_matches(';')))) {
+                Some(Ok((program, _))) => program,
+                _ => return Err(e),
+            },
+        };
+        let last = match program.last() {
+            Some(crate::ast::Stmt { kind: crate::ast::StmtKind::Expr(_), span }) => Some(*span),
+            _ => None,
+        };
+        // Back as it was if the line can't run
+        let before = self.check_state.clone();
+        self.keep_value = last;
+        self.redeclare = true;
+        let checked = self.check(&program);
+        self.keep_value = None;
+        self.redeclare = false;
+        if let Err(e) = checked {
+            self.check_state = before;
+            return Err(self.locate(e));
+        }
+        let shown_ty = self.check_state.shown.take();
+        self.globals.redeclare.set(true);
+        let mut compiler = crate::compiler::Compiler::new(&self.globals, &self.host.builtin_names, self.stack_budget);
+        if let (Some(span), Some(_)) = (last, &shown_ty) {
+            compiler = compiler.keeping(span);
+        }
+        let proto = match compiler.script(&program) {
+            Ok(proto) => proto,
+            Err(e) => {
+                self.check_state = before;
+                return Err(self.locate(e));
+            }
+        };
+        let mut interpreter = Interpreter::new(&mut self.host, self.stack_budget);
+        let result = interpreter.run(proto, self.globals.clone());
+        let shown = match (&result, shown_ty) {
+            (Ok(Outcome::Finished), Some(ty)) => self.globals.get("$_").map(|value| Shown { value: self.shown(&value), ty }),
+            _ => None,
+        };
+        let _ = self.host.output.flush();
+        let _ = self.host.error.flush();
+        result.map(|outcome| (outcome, shown)).map_err(|d| self.locate(d))
+    }
+
+    /// What can be written at `offset` *(in characters)* of a line of the
+    /// prompt, with what the lines before it declared. Nothing is declared by
+    /// asking.
+    pub fn complete_interactive(&mut self, line: &str, offset: usize) -> crate::checker::complete::Completion {
+        let before = self.check_state.clone();
+        self.set_completion(None, offset);
+        self.redeclare = true;
+        let _ = self.check_source(line);
+        self.redeclare = false;
+        let found = self.completion().unwrap_or_default();
+        self.completion = None;
+        self.check_state = before;
+        found
+    }
+
+    /// A value as the prompt shows it: like inside a list, with objects that
+    /// implement `IPrintable` printed by their `toString()`.
+    fn shown(&mut self, value: &crate::value::Value) -> String {
+        struct Nested<'a>(&'a crate::value::Value);
+        impl std::fmt::Display for Nested<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.write_nested(f)
+            }
+        }
+        let mut interpreter = Interpreter::new(&mut self.host, self.stack_budget);
+        let _printed = interpreter.printable(std::slice::from_ref(value), crate::token::Span::default()).ok();
+        Nested(value).to_string()
     }
 
     /// The tokens of a script, one per line with its line and column, for
@@ -538,6 +639,8 @@ impl Engine {
         };
         let mut checker = crate::checker::Checker::new(&prelude, modules, &mut self.check_state, &self.host_functions);
         checker.stack_budget = self.stack_budget;
+        checker.keep_value = self.keep_value;
+        checker.redeclare = self.redeclare;
         let (mut errors, mut warnings) = checker.check_program(program);
         warnings.extend(module_warnings);
         self.warnings = crate::checker::in_order(warnings).into_iter().map(|d| self.locate(d)).collect();
@@ -703,5 +806,45 @@ impl Write for CapturedOutput {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+/// A line typed at the prompt or given to `lks -e`, with the `;` its last
+/// statement can leave out *(i.e. `outln(1.5.round())`)*: one is added when it
+/// doesn't end in `;` or `}`.
+pub fn with_semicolon(source: &str) -> String {
+    use crate::token::TokenKind;
+    let Ok(tokens) = crate::lexer::tokenize(source) else { return source.to_string() };
+    match tokens.iter().rev().find(|t| t.kind != TokenKind::Eof).map(|t| &t.kind) {
+        None | Some(TokenKind::Semicolon | TokenKind::RBrace) => source.to_string(),
+        Some(_) => format!("{};", source.trim_end()),
+    }
+}
+
+/// Whether code typed at the prompt isn't finished, so the prompt asks for
+/// another line: a `(`, `[` or `{` not closed yet, or a string or a comment
+/// that goes on *(see Interactive in ideas/tooling/lks.md)*.
+pub fn unfinished(source: &str) -> bool {
+    use crate::token::TokenKind;
+    match crate::lexer::tokenize(source) {
+        Err(e) => {
+            // Only a string of several lines, `"""`, goes on to the next line: one with `'` or `"` is an error
+            let rest: String = source.chars().skip(e.span.start).take(4).collect();
+            match e.message.as_str() {
+                m if m.starts_with("this string is never closed") => rest.trim_start_matches(['f', '%', 'x']).starts_with("\"\"\"") && !m.contains("several lines"),
+                m => m.contains("never closed"),
+            }
+        }
+        Ok(tokens) => {
+            let mut depth = 0i32;
+            for t in &tokens {
+                match t.kind {
+                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace | TokenKind::QuestionBracket => depth += 1,
+                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+                    _ => {}
+                }
+            }
+            depth > 0
+        }
     }
 }

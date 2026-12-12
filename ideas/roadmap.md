@@ -163,6 +163,8 @@ Phase 13 wasn't released yet, so these went into it *(releases are a way of orga
 
 Decided on 2026-12-12, when it started: the interactive `lks` first, with the highlighter it needs, which `ferry doc` then uses too; the editor's outline, find references and rename after it.
 
+*In progress.* Built: the interactive `lks`, `lks -e`, and the highlighter, in both *(see Interactive in [tooling/lks.md](tooling/lks.md) and [tooling/docs.md](tooling/docs.md))*. Left: the outline, find references and rename.
+
 - The rest of milestone 4 of `lks-lsp`, the outline of a file, and milestone 5: find references and rename *(see [tooling/lsp.md](tooling/lsp.md#milestones))*. Every error at once came earlier, in phase 13.
 - Syntax highlighting for the code blocks of `ferry doc` *(see [tooling/docs.md](tooling/docs.md))*. With the editor in the same phase, both can use the same highlighting of Lakescript.
 - **An interactive `lks`**, like irb: `lks` without a script opens a prompt that keeps its variables between lines, shows the type of each value, colors the code while it's typed and completes it, and asks for another line when one isn't finished *(i.e. after an open `{`)*. And `lks -e '...'` runs one line from the shell. It's in this phase since it uses the completion of `lks-lsp` and the highlighting of `ferry doc` *(see Interactive in [tooling/lks.md](tooling/lks.md))*. A mode that runs code once per line of stdin, like `perl -ne`, can come later.

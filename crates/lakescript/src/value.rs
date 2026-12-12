@@ -499,7 +499,7 @@ impl Value {
 
     /// How the value looks inside a list or a map: strings get quotes and
     /// symbols keep their `:`.
-    fn write_nested(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    pub(crate) fn write_nested(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Value::Str(s) => write!(f, "'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")),
             other => write!(f, "{other}"),

@@ -119,6 +119,8 @@ pub struct Compiler<'a> {
     prefix: String,
     /// How tracebacks name the top level, when it isn't a script or a module *(i.e. `the template`)*.
     top_shown: Option<String>,
+    /// At the prompt, the statement whose value goes into `$_` *(see `keeping`)*.
+    keep_value: Option<Span>,
     /// What a module makes available with `pub`.
     pub public: HashSet<String>,
     /// The classes being compiled, the innermost last, for `Self`.
@@ -138,6 +140,7 @@ impl<'a> Compiler<'a> {
             module: false,
             prefix: String::new(),
             top_shown: None,
+            keep_value: None,
             public: HashSet::new(),
             classes: Vec::new(),
             span: Span::default(),
@@ -159,6 +162,13 @@ impl<'a> Compiler<'a> {
         self.top_shown = Some(format!("the module {stem}"));
         let proto = self.top(program, name)?;
         Ok((proto, self.public))
+    }
+
+    /// At the prompt: the value of the expression statement at `span` goes into
+    /// the global `$_`, instead of being thrown away.
+    pub fn keeping(mut self, span: Span) -> Self {
+        self.keep_value = Some(span);
+        self
     }
 
     /// Names the top level in tracebacks *(i.e. `the template`)*.
@@ -607,6 +617,11 @@ impl<'a> Compiler<'a> {
             StmtKind::Assert { cond, text, message } => self.stmt(&assertion(cond, text, message.as_ref(), stmt.span))?,
             StmtKind::Use(decl) => self.use_decl(decl)?,
             StmtKind::Block(stmts) => self.block(stmts)?,
+            StmtKind::Expr(expr) if self.keep_value == Some(stmt.span) && self.at_global_scope() => {
+                self.expr(expr)?;
+                let target = Target::Global(self.globals.slot("$_"), false);
+                self.define(target);
+            }
             StmtKind::Expr(expr) => self.expr_discard(expr)?,
         }
         Ok(())
@@ -902,7 +917,7 @@ impl<'a> Compiler<'a> {
             UseItems::Module { alias } => {
                 let name = alias.clone().unwrap_or_else(|| decl.path.last().cloned().unwrap_or_default());
                 let imported = self.globals.find_module(&name).is_some_and(|m| self.globals.modules.borrow()[m as usize].is_some());
-                if imported || !self.declared.insert(format!("::{name}")) {
+                if (imported && !self.globals.redeclare.get()) || !self.declared.insert(format!("::{name}")) {
                     self.fail(format!("a module named `{name}` is already imported"));
                 }
                 let module = self.globals.module_slot(&name);

@@ -15,7 +15,7 @@ impl Checker<'_> {
     /// Gives a class its name in the block, before any class of the block has a body.
     pub(super) fn declare_class(&mut self, decl: &ClassDecl, span: Span) -> Check<ClassRef> {
         let scope = self.scopes.last().unwrap();
-        if scope.types.contains_key(&decl.name) || scope.funcs.contains_key(&decl.name) {
+        if (scope.types.contains_key(&decl.name) || scope.funcs.contains_key(&decl.name)) && !self.replacing() {
             return self.fail(format!("`{}` already exists", decl.name), span);
         }
         let is_enum = decl.kind == ClassKind::Enum;
