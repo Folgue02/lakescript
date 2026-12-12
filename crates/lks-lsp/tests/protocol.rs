@@ -758,3 +758,123 @@ fn no_completion_in_strings_and_comments() {
     }
     server.stop();
 }
+
+/// A project with a type module and a module that uses it.
+fn people_project(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let dir = temp(name);
+    std::fs::write(dir.join("ferry.toml"), "[project]\nname = \"demo\"\nauthor = \"ana\"\nversion = \"0.1.0\"\nkind = \"application\"\n").unwrap();
+    std::fs::create_dir_all(dir.join("src/ana/demo/people")).unwrap();
+    let person = dir.join("src/ana/demo/people/Person.lks");
+    std::fs::write(&person, "pub class Person {\n    pub string @name;\n    new(@name) {}\n    pub string greet() = 'hi ' + @name;\n}\n").unwrap();
+    let app = dir.join("src/ana/demo/app.lks");
+    std::fs::write(
+        &app,
+        "use ana/demo/people/Person;\nuse ana/demo/people/Person as P;\n\npub string hello() = Person(name: 'x').greet() + P('y').name.upper();\npub number twice(number $n) = $n * 2;\npub number thrice(number $n) = $n * 3;\n",
+    )
+    .unwrap();
+    (dir, person, app)
+}
+
+fn rename(server: &mut Server, path: &Path, line: u32, character: u32, new_name: &str) -> Value {
+    server.request("textDocument/rename", json!({ "textDocument": { "uri": uri(path) }, "position": { "line": line, "character": character }, "newName": new_name }))
+}
+
+/// The edits of a rename, as `file:line:character new text`, and the files it renames.
+fn changes(edit: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for change in edit["documentChanges"].as_array().unwrap() {
+        if change["kind"] == "rename" {
+            let name = |u: &Value| u.as_str().unwrap().rsplit('/').next().unwrap().to_string();
+            out.push(format!("rename {} {}", name(&change["oldUri"]), name(&change["newUri"])));
+            continue;
+        }
+        let file = change["textDocument"]["uri"].as_str().unwrap().rsplit('/').next().unwrap().to_string();
+        for e in change["edits"].as_array().unwrap() {
+            out.push(format!("{file}:{}:{} {}", e["range"]["start"]["line"], e["range"]["start"]["character"], e["newText"].as_str().unwrap()));
+        }
+    }
+    // The file renames go last, after the edits of the files
+    out.sort_by_key(|c| (c.starts_with("rename"), c.clone()));
+    out
+}
+
+#[test]
+fn the_outline_of_a_file() {
+    let (_, person, _) = people_project("outline");
+    let mut server = Server::start();
+    let text = std::fs::read_to_string(&person).unwrap();
+    server.open(&person, &text);
+    server.diagnostics_for(&person);
+    let response = server.request("textDocument/documentSymbol", json!({ "textDocument": { "uri": uri(&person) } }));
+    let class = &response["result"][0];
+    assert_eq!(class["name"], "Person");
+    assert_eq!(class["selectionRange"]["start"], json!({ "line": 0, "character": 10 }));
+    let members: Vec<&str> = class["children"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(members, ["@name", "new", "greet"]);
+    server.stop();
+}
+
+#[test]
+fn references_are_found_in_every_file_of_the_project() {
+    let (_, person, app) = people_project("references");
+    let mut server = Server::start();
+    let text = std::fs::read_to_string(&person).unwrap();
+    server.open(&person, &text);
+    server.diagnostics_for(&person);
+    // `@name`: its declaration, `new(@name)`, its use in `greet`, and in app.lks, which isn't open, the named argument and `.name`
+    let response = server.request(
+        "textDocument/references",
+        json!({ "textDocument": { "uri": uri(&person) }, "position": { "line": 1, "character": 17 }, "context": { "includeDeclaration": true } }),
+    );
+    let mut found: Vec<String> = response["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| format!("{}:{}:{}", l["uri"].as_str().unwrap().rsplit('/').next().unwrap(), l["range"]["start"]["line"], l["range"]["start"]["character"]))
+        .collect();
+    found.sort();
+    assert_eq!(found, ["Person.lks:1:15", "Person.lks:2:8", "Person.lks:3:33", "app.lks:3:28", "app.lks:3:56"], "{response}");
+    // The class: also the `use` lines that name its file
+    let response = server.request(
+        "textDocument/references",
+        json!({ "textDocument": { "uri": uri(&person) }, "position": { "line": 0, "character": 12 }, "context": { "includeDeclaration": false } }),
+    );
+    assert_eq!(response["result"].as_array().unwrap().len(), 4, "{response}");
+    let _ = app;
+    server.stop();
+}
+
+#[test]
+fn rename_changes_the_whole_project() {
+    let (_, person, app) = people_project("rename");
+    let mut server = Server::start();
+    let text = std::fs::read_to_string(&app).unwrap();
+    server.open(&app, &text);
+    server.diagnostics_for(&app);
+    // A field, from where it's used: `$` and `@` stay as they were
+    let prepared = server.at("textDocument/prepareRename", &app, 3, 30);
+    assert_eq!(prepared["placeholder"], "name", "{prepared}");
+    let edit = rename(&mut server, &app, 3, 30, "title");
+    assert_eq!(changes(&edit["result"]), ["Person.lks:1:16 title", "Person.lks:2:9 title", "Person.lks:3:34 title", "app.lks:3:28 title", "app.lks:3:56 title"], "{edit}");
+    // A type module: its file, and the `use` lines, but not the name given with `as`
+    let edit = rename(&mut server, &app, 3, 22, "Human");
+    assert_eq!(
+        changes(&edit["result"]),
+        ["Person.lks:0:10 Human", "app.lks:0:20 Human", "app.lks:1:20 Human", "app.lks:3:21 Human", "rename Person.lks Human.lks"],
+        "{edit}"
+    );
+    let alias = rename(&mut server, &app, 3, 49, "Q");
+    assert!(alias["error"]["message"].as_str().is_some_and(|m| m.contains("given with `as`")), "{alias}");
+    // A rename that would change what the code means is refused
+    let clash = rename(&mut server, &app, 4, 12, "thrice");
+    assert!(clash["error"]["message"].as_str().unwrap().starts_with("renaming `twice` to `thrice` would break"), "{clash}");
+    let parameter = rename(&mut server, &app, 4, 26, "count");
+    assert_eq!(changes(&parameter["result"]), ["app.lks:4:25 count", "app.lks:4:31 count"], "{parameter}");
+    let builtin = server.request("textDocument/prepareRename", json!({ "textDocument": { "uri": uri(&app) }, "position": { "line": 3, "character": 63 } }));
+    assert!(builtin["error"]["message"].as_str().unwrap().contains("built into Lakescript"), "{builtin}");
+    let wrong = rename(&mut server, &app, 4, 12, "two words");
+    assert!(wrong["error"]["message"].as_str().unwrap().contains("can't be a name"), "{wrong}");
+    // Nothing was written: the editor applies the edits
+    assert!(std::fs::read_to_string(&person).unwrap().contains("@name"));
+    server.stop();
+}

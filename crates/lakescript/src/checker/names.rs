@@ -106,7 +106,12 @@ impl Checker<'_> {
     pub(super) fn note(&mut self, span: Span, from: usize, lead: &str, needle: &str, show: Show, about: Option<String>, definition: Option<Place>) {
         let file = self.file.clone();
         if self.names.is_some() {
-            self.callee = if matches!(show, Show::Func { .. }) { definition.clone() } else { None };
+            self.callee = match &show {
+                Show::Func { .. } => definition.clone().map(Callee::Function),
+                // A class's constructor: its named arguments are its fields, or the parameters of its `new`
+                Show::Class(class) => Some(Callee::Class(class.clone())),
+                _ => None,
+            };
         }
         if let Some(names) = &mut self.names {
             names.push(Raw { file, span, from, lead: lead.into(), needle: needle.into(), show, about, definition });
@@ -169,7 +174,7 @@ impl Checker<'_> {
             let show = if item.variable {
                 module.constants.get(&item.name).map(|ty| Show::Var { constant: true, name: item.name.clone(), ty: ty.clone() })
             } else if let Some(Ty::Object(class, _)) = module.types.get(&item.name) {
-                let definition = class_place(class, None, &item.name);
+                let definition = class_place(class, None, own_name(class));
                 self.note(span, after, "", &needle, Show::Class(class.clone()), None, definition);
                 continue;
             } else {
@@ -199,7 +204,7 @@ impl Checker<'_> {
         if !self.recording() {
             return;
         }
-        let definition = class_place(class, None, needle);
+        let definition = class_place(class, None, own_name(class));
         self.note(span, from, "", needle, Show::Class(class.clone()), None, definition);
     }
 
@@ -216,6 +221,12 @@ impl Checker<'_> {
                 MemberKind::Constructor(_) => "new".into(),
             };
             places.members.entry(key).or_insert(member.span);
+            // The `$name` parameters of `new`, which named arguments give
+            if let MemberKind::Constructor(ctor) = &member.kind {
+                for p in ctor.params.iter().filter(|p| !p.field) {
+                    places.members.insert(format!("new ${}", p.name), member.span);
+                }
+            }
         }
         for value in &decl.values {
             places.members.insert(format!("::{}", value.name), value.span);
@@ -243,6 +254,18 @@ pub(super) fn class_place(class: &ClassRef, member: Option<&str>, needle: &str) 
         None => places.class?,
     };
     Some(Place { file: places.file.clone(), span, needle: needle.into(), doc: true, param: None })
+}
+
+/// A class's name as its declaration writes it: a subcommand's without its command's.
+pub(super) fn own_name(class: &ClassRef) -> &str {
+    class.0.name.rsplit("::").next().unwrap_or(&class.0.name)
+}
+
+/// What a call noted last calls, for its named arguments.
+#[derive(Clone)]
+pub(super) enum Callee {
+    Function(Place),
+    Class(ClassRef),
 }
 
 /// How a module is named in messages: `std/fs`, or the name of its file.

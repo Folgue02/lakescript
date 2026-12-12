@@ -748,6 +748,17 @@ impl Checker<'_> {
         for i in fields.into_iter().rev() {
             let p = plain.params.remove(i);
             let t = plain_sig.params.remove(i);
+            // `@name` is the field, for find references and rename
+            if self.recording()
+                && let Some(this) = self.this.last()
+            {
+                let class = this.class.clone();
+                let needle = format!("@{}", p.name);
+                let place = super::names::class_place(&class, Some(&p.name), &needle);
+                let show = super::names::Show::Field { constant: false, prefix: "@".into(), name: p.name.clone(), ty: t.clone() };
+                let around = Span { start: p.span.start.saturating_sub(1), ..p.span };
+                self.note(around, around.start, "", &needle, show, None, place);
+            }
             if let Some(default) = &p.default {
                 let found = self.expr(default, Some(&t))?;
                 if !self.assignable(&found, &t) {

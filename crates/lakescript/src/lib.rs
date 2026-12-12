@@ -16,6 +16,7 @@ mod compiler;
 mod diagnostic;
 pub mod docs;
 pub mod highlight;
+pub mod outline;
 mod engine;
 mod exceptions;
 mod host;

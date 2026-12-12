@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 mod imports;
+mod refs;
 
 use lakescript::{CapturedOutput, Diagnostic, Engine, Name};
 use lsp_server::{Connection, Message, Notification, Request, Response};
 use lsp_types::notification::{DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument, Notification as _, PublishDiagnostics};
-use lsp_types::request::{Completion, GotoDefinition, HoverRequest, Request as _, SignatureHelpRequest};
+use lsp_types::request::{Completion, DocumentSymbolRequest, GotoDefinition, HoverRequest, PrepareRenameRequest, References, Rename, Request as _, SignatureHelpRequest};
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionOptions, CompletionParams, CompletionResponse, CompletionTextEdit, DiagnosticSeverity, TextEdit, DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams, GotoDefinitionParams, GotoDefinitionResponse,
     Hover, HoverContents, HoverParams, HoverProviderCapability, Location, MarkupContent, MarkupKind, OneOf, Position, PublishDiagnosticsParams, Range,
@@ -44,6 +45,9 @@ fn run() -> Result<(), String> {
         definition_provider: Some(OneOf::Left(true)),
         completion_provider: Some(CompletionOptions { trigger_characters: Some(vec![".".into(), "$".into(), "@".into(), ":".into(), "/".into()]), ..Default::default() }),
         signature_help_provider: Some(SignatureHelpOptions { trigger_characters: Some(vec!["(".into(), ",".into()]), ..Default::default() }),
+        document_symbol_provider: Some(OneOf::Left(true)),
+        references_provider: Some(OneOf::Left(true)),
+        rename_provider: Some(OneOf::Right(lsp_types::RenameOptions { prepare_provider: Some(true), work_done_progress_options: Default::default() })),
         ..Default::default()
     };
     let capabilities = serde_json::to_value(capabilities).map_err(|e| e.to_string())?;
@@ -191,7 +195,7 @@ impl Server {
         let mut engine = Engine::with_output(CapturedOutput::new());
         engine.set_stack_budget(STACK_SIZE - 16 * 1024 * 1024);
         engine.set_names(true);
-        let text = self.documents.get(path).cloned().unwrap_or_default();
+        let text = self.text_of(path).unwrap_or_default();
         let (result, as_module) = self.run_check(&mut engine, path, &text, None);
         let shown = path.display().to_string();
         // The file's own warnings: a module's, when it was checked by using it
@@ -318,6 +322,29 @@ impl Server {
             },
             SignatureHelpRequest::METHOD => match request.extract::<SignatureHelpParams>(SignatureHelpRequest::METHOD) {
                 Ok((_, params)) => serde_json::to_value(self.signature_help(&params.text_document_position_params)),
+                Err(e) => return Response::new_err(id, lsp_server::ErrorCode::InvalidParams as i32, format!("{e:?}")),
+            },
+            DocumentSymbolRequest::METHOD => match request.extract::<lsp_types::DocumentSymbolParams>(DocumentSymbolRequest::METHOD) {
+                Ok((_, params)) => serde_json::to_value(self.outline(&params.text_document.uri)),
+                Err(e) => return Response::new_err(id, lsp_server::ErrorCode::InvalidParams as i32, format!("{e:?}")),
+            },
+            References::METHOD => match request.extract::<lsp_types::ReferenceParams>(References::METHOD) {
+                Ok((_, params)) => serde_json::to_value(self.references(&params.text_document_position, params.context.include_declaration)),
+                Err(e) => return Response::new_err(id, lsp_server::ErrorCode::InvalidParams as i32, format!("{e:?}")),
+            },
+            // A name that can't be renamed says why, as an error the editor shows
+            PrepareRenameRequest::METHOD => match request.extract::<TextDocumentPositionParams>(PrepareRenameRequest::METHOD) {
+                Ok((_, params)) => match self.prepare_rename(&params) {
+                    Ok(answer) => serde_json::to_value(answer),
+                    Err(why) => return Response::new_err(id, lsp_server::ErrorCode::RequestFailed as i32, why),
+                },
+                Err(e) => return Response::new_err(id, lsp_server::ErrorCode::InvalidParams as i32, format!("{e:?}")),
+            },
+            Rename::METHOD => match request.extract::<lsp_types::RenameParams>(Rename::METHOD) {
+                Ok((_, params)) => match self.rename(&params.text_document_position, &params.new_name) {
+                    Ok(answer) => serde_json::to_value(answer),
+                    Err(why) => return Response::new_err(id, lsp_server::ErrorCode::RequestFailed as i32, why),
+                },
                 Err(e) => return Response::new_err(id, lsp_server::ErrorCode::InvalidParams as i32, format!("{e:?}")),
             },
             other => return Response::new_err(id, lsp_server::ErrorCode::MethodNotFound as i32, format!("`{other}` isn't supported yet")),

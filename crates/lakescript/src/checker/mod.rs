@@ -144,7 +144,7 @@ pub struct Checker<'a> {
     /// The names found, when they're wanted.
     names: Option<Vec<names::Raw>>,
     /// Where the function last noted is declared, for the named arguments of its call.
-    callee: Option<names::Place>,
+    callee: Option<names::Callee>,
     /// The scope at the place completion is wanted at, and the members before its `.`.
     snapshot: Option<complete::Snapshot>,
     members: Option<Vec<complete::Item>>,
@@ -2593,12 +2593,22 @@ impl<'a> Checker<'a> {
     fn call(&mut self, sig: &FnTy, receiver: &HashMap<Rc<str>, Ty>, args: &[Arg], name: &str, span: Span) -> Check<Ty> {
         // Named arguments are noted as the parameters they give, with their `$name:` line
         let callee = self.callee.take();
-        if let Some(place) = callee.filter(|_| self.recording()) {
+        if let Some(callee) = callee.filter(|_| self.recording()) {
             for arg in args {
                 let Some(n) = &arg.name else { continue };
                 let Some(i) = sig.names.iter().position(|p| p == n) else { continue };
                 let from = arg.value.span.start.saturating_sub(n.chars().count() + 4);
-                let definition = names::Place { needle: format!("${n}"), doc: false, param: Some(n.clone()), ..place.clone() };
+                let definition = match &callee {
+                    names::Callee::Function(place) => names::Place { needle: format!("${n}"), doc: false, param: Some(n.clone()), ..place.clone() },
+                    names::Callee::Class(class) => {
+                        // A `$name` of its `new`, or a field: given to the constructor that takes them all, or as `new(@name)`
+                        let param = names::class_place(class, Some(&format!("new ${n}")), &format!("${n}")).map(|place| names::Place { doc: false, param: Some(n.clone()), ..place });
+                        match param.or_else(|| names::class_place(class, Some(n), &format!("@{n}"))) {
+                            Some(place) => place,
+                            None => continue,
+                        }
+                    }
+                };
                 let show = names::Show::Var { constant: false, name: n.clone(), ty: sig.params[i].clone() };
                 self.note(span, from, "", n, show, None, Some(definition));
             }
